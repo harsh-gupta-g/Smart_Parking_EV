@@ -1,0 +1,8 @@
+# Maven build output
+target/
+
+# Local MySQL credentials
+src/main/resources/db.properties
+
+# VS Code workspace settings
+.vscode/
