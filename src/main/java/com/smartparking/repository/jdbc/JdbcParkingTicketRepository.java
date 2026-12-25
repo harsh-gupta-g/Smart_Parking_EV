@@ -69,6 +69,12 @@ public class JdbcParkingTicketRepository implements ParkingTicketRepository {
             WHERE id = ? AND status = 'ACTIVE'
             """;
 
+    private static final String UPDATE_SPOT_AND_RATE_SQL = """
+            UPDATE parking_tickets
+            SET spot_id = ?, billed_rate_type = ?
+            WHERE id = ? AND status = 'ACTIVE'
+            """;
+
     @Override
     public Optional<ParkingTicket> findActiveByPlate(String licensePlate) {
         try (Connection connection = DatabaseConnection.getConnection();
@@ -199,6 +205,21 @@ public class JdbcParkingTicketRepository implements ParkingTicketRepository {
             }
         } catch (SQLException sqlException) {
             throw new DatabaseException("Failed to complete ticket " + ticketId, sqlException);
+        }
+    }
+
+    @Override
+    public void updateSpotAndRate(Connection connection, long ticketId, long newSpotId, RateType newRateType) {
+        try (PreparedStatement preparedStatement = connection.prepareStatement(UPDATE_SPOT_AND_RATE_SQL)) {
+            preparedStatement.setLong(1, newSpotId);
+            preparedStatement.setString(2, newRateType.name());
+            preparedStatement.setLong(3, ticketId);
+            int updatedRows = preparedStatement.executeUpdate();
+            if (updatedRows != 1) {
+                throw new DatabaseException("Ticket " + ticketId + " was not active when relocating", null);
+            }
+        } catch (SQLException sqlException) {
+            throw new DatabaseException("Failed to relocate ticket " + ticketId, sqlException);
         }
     }
 
