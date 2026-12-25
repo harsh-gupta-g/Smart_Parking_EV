@@ -1,6 +1,9 @@
 package com.smartparking;
 
+import com.smartparking.repository.AlertRepository;
 import com.smartparking.repository.AuditLogRepository;
+import com.smartparking.repository.ChargingSessionRepository;
+import com.smartparking.repository.EvWaitlistRepository;
 import com.smartparking.repository.FloorRepository;
 import com.smartparking.repository.MonthlyPassRepository;
 import com.smartparking.repository.ParkingSpotRepository;
@@ -9,7 +12,10 @@ import com.smartparking.repository.PaymentRepository;
 import com.smartparking.repository.TariffRepository;
 import com.smartparking.repository.UserRepository;
 import com.smartparking.repository.VehicleRepository;
+import com.smartparking.repository.jdbc.JdbcAlertRepository;
 import com.smartparking.repository.jdbc.JdbcAuditLogRepository;
+import com.smartparking.repository.jdbc.JdbcChargingSessionRepository;
+import com.smartparking.repository.jdbc.JdbcEvWaitlistRepository;
 import com.smartparking.repository.jdbc.JdbcFloorRepository;
 import com.smartparking.repository.jdbc.JdbcMonthlyPassRepository;
 import com.smartparking.repository.jdbc.JdbcParkingSpotRepository;
@@ -18,7 +24,10 @@ import com.smartparking.repository.jdbc.JdbcPaymentRepository;
 import com.smartparking.repository.jdbc.JdbcTariffRepository;
 import com.smartparking.repository.jdbc.JdbcUserRepository;
 import com.smartparking.repository.jdbc.JdbcVehicleRepository;
+import com.smartparking.service.AlertService;
 import com.smartparking.service.AuthService;
+import com.smartparking.service.ChargingService;
+import com.smartparking.service.EvWaitlistService;
 import com.smartparking.service.FacilityService;
 import com.smartparking.service.ParkingService;
 import com.smartparking.strategy.allocation.NearestSpotAllocationStrategy;
@@ -43,11 +52,21 @@ public class Main {
         TariffRepository tariffRepository = new JdbcTariffRepository();
         MonthlyPassRepository monthlyPassRepository = new JdbcMonthlyPassRepository();
         PaymentRepository paymentRepository = new JdbcPaymentRepository();
+        ChargingSessionRepository chargingSessionRepository = new JdbcChargingSessionRepository();
+        EvWaitlistRepository waitlistRepository = new JdbcEvWaitlistRepository();
+        AlertRepository alertRepository = new JdbcAlertRepository();
 
         SpotAllocationStrategy allocationStrategy = new NearestSpotAllocationStrategy();
 
         AuthService authService = new AuthService(userRepository);
         FacilityService facilityService = new FacilityService(floorRepository, spotRepository, auditLogRepository);
+        ChargingService chargingService = new ChargingService(
+                ticketRepository,
+                spotRepository,
+                chargingSessionRepository,
+                tariffRepository,
+                auditLogRepository
+        );
         ParkingService parkingService = new ParkingService(
                 vehicleRepository,
                 spotRepository,
@@ -55,14 +74,26 @@ public class Main {
                 tariffRepository,
                 monthlyPassRepository,
                 paymentRepository,
+                chargingSessionRepository,
+                waitlistRepository,
                 auditLogRepository,
+                chargingService,
                 allocationStrategy
         );
+        EvWaitlistService waitlistService = new EvWaitlistService(
+                waitlistRepository,
+                ticketRepository,
+                spotRepository,
+                chargingSessionRepository,
+                auditLogRepository,
+                chargingService
+        );
+        AlertService alertService = new AlertService(alertRepository, facilityService, chargingService);
 
         try (Scanner scanner = new Scanner(System.in)) {
             ConsoleInput consoleInput = new ConsoleInput(scanner);
             ParkingMenuActions parkingMenuActions = new ParkingMenuActions(
-                    consoleInput, facilityService, parkingService
+                    consoleInput, parkingService, chargingService, waitlistService, alertService
             );
             AdminMenu adminMenu = new AdminMenu(consoleInput, facilityService, parkingMenuActions);
             OperatorMenu operatorMenu = new OperatorMenu(consoleInput, parkingMenuActions);

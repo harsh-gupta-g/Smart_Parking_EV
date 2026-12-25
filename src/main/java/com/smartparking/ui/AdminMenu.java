@@ -35,26 +35,31 @@ public class AdminMenu {
         while (isRunning) {
             System.out.println();
             System.out.printf("=== ADMIN MENU (%s) ===%n", currentUser.getFullName());
-            System.out.println("1. View Live Floor & Spot Map");
-            System.out.println("2. Vehicle Entry (Check-In)");
-            System.out.println("3. Vehicle Exit & Billing (Check-Out)");
-            System.out.println("4. View Active Tickets");
-            System.out.println("5. Add Parking Floor");
-            System.out.println("6. Add Parking Spot");
-            System.out.println("7. Toggle Spot Maintenance");
-            System.out.println("8. View Recent Audit Logs");
-            System.out.println("0. Logout");
+            parkingMenuActions.printHeaderAlerts();
+            System.out.println("1.  View Live Floor & Spot Map");
+            System.out.println("2.  Vehicle Entry (Check-In)");
+            System.out.println("3.  Vehicle Exit & Billing (Check-Out)");
+            System.out.println("4.  Manage EV Charging (Start / Stop / Status)");
+            System.out.println("5.  EV Waitlist & Spot Relocation");
+            System.out.println("6.  View Active Tickets");
+            System.out.println("7.  Add Parking Floor");
+            System.out.println("8.  Add Parking Spot");
+            System.out.println("9.  Toggle Spot Maintenance");
+            System.out.println("10. View Recent Audit Logs");
+            System.out.println("0.  Logout");
 
-            int selectedOption = consoleInput.readIntInRange("Select option: ", 0, 8);
+            int selectedOption = consoleInput.readIntInRange("Select option: ", 0, 10);
             switch (selectedOption) {
-                case 1 -> parkingMenuActions.handleViewMap();
+                case 1 -> parkingMenuActions.handleViewMap(currentUser);
                 case 2 -> parkingMenuActions.handleCheckIn(currentUser);
                 case 3 -> parkingMenuActions.handleCheckOut(currentUser);
-                case 4 -> parkingMenuActions.handleViewActiveTickets();
-                case 5 -> handleAddFloor(currentUser);
-                case 6 -> handleAddSpot(currentUser);
-                case 7 -> handleToggleMaintenance(currentUser);
-                case 8 -> handleViewAuditLogs();
+                case 4 -> parkingMenuActions.handleManageEvCharging(currentUser);
+                case 5 -> parkingMenuActions.handleManageWaitlistAndRelocation(currentUser);
+                case 6 -> parkingMenuActions.handleViewActiveTickets();
+                case 7 -> handleAddFloor(currentUser);
+                case 8 -> handleAddSpot(currentUser);
+                case 9 -> handleToggleMaintenance(currentUser);
+                case 10 -> handleViewAuditLogs();
                 case 0 -> {
                     System.out.println("Logged out.");
                     isRunning = false;

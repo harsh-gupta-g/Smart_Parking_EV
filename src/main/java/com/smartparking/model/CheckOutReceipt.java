@@ -2,6 +2,7 @@ package com.smartparking.model;
 
 public record CheckOutReceipt(
         BillBreakdown bill,
-        Payment payment
+        Payment payment,
+        String waitlistNotification
 ) {
 }
