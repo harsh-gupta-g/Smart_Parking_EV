@@ -1,5 +1,7 @@
 package com.smartparking;
 
+import com.smartparking.config.JdbcTransactionRunner;
+import com.smartparking.config.TransactionRunner;
 import com.smartparking.repository.AuditLogRepository;
 import com.smartparking.repository.FloorRepository;
 import com.smartparking.repository.MonthlyPassRepository;
@@ -46,8 +48,14 @@ public class Main {
 
         SpotAllocationStrategy allocationStrategy = new NearestSpotAllocationStrategy();
 
+        TransactionRunner transactionRunner = new JdbcTransactionRunner();
         AuthService authService = new AuthService(userRepository);
-        FacilityService facilityService = new FacilityService(floorRepository, spotRepository, auditLogRepository);
+        FacilityService facilityService = new FacilityService(
+                floorRepository,
+                spotRepository,
+                auditLogRepository,
+                transactionRunner
+        );
         ParkingService parkingService = new ParkingService(
                 vehicleRepository,
                 spotRepository,
@@ -56,7 +64,8 @@ public class Main {
                 monthlyPassRepository,
                 paymentRepository,
                 auditLogRepository,
-                allocationStrategy
+                allocationStrategy,
+                transactionRunner
         );
 
         try (Scanner scanner = new Scanner(System.in)) {

@@ -23,12 +23,12 @@ public class AuthService {
         User user = userRepository.findByUsername(username.trim())
                 .orElseThrow(() -> new AuthenticationException("Invalid username or password."));
 
-        if (!user.isActive()) {
-            throw new AuthenticationException("Account is disabled. Please contact Facility Admin.");
-        }
-
         if (!PasswordHasher.verify(rawPassword, user.getPasswordHash())) {
             throw new AuthenticationException("Invalid username or password.");
+        }
+
+        if (!user.isActive()) {
+            throw new AuthenticationException("Account is disabled. Please contact Facility Admin.");
         }
 
         return user;

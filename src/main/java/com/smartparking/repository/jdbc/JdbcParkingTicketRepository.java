@@ -71,8 +71,16 @@ public class JdbcParkingTicketRepository implements ParkingTicketRepository {
 
     @Override
     public Optional<ParkingTicket> findActiveByPlate(String licensePlate) {
-        try (Connection connection = DatabaseConnection.getConnection();
-             PreparedStatement preparedStatement = connection.prepareStatement(FIND_ACTIVE_BY_PLATE_SQL)) {
+        try (Connection connection = DatabaseConnection.getConnection()) {
+            return findActiveByPlate(connection, licensePlate);
+        } catch (SQLException sqlException) {
+            throw new DatabaseException("Failed to check active ticket for plate " + licensePlate, sqlException);
+        }
+    }
+
+    @Override
+    public Optional<ParkingTicket> findActiveByPlate(Connection connection, String licensePlate) {
+        try (PreparedStatement preparedStatement = connection.prepareStatement(FIND_ACTIVE_BY_PLATE_SQL)) {
             preparedStatement.setString(1, licensePlate);
             try (ResultSet resultSet = preparedStatement.executeQuery()) {
                 return resultSet.next() ? Optional.of(mapRow(resultSet)) : Optional.empty();

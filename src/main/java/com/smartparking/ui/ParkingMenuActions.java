@@ -92,7 +92,8 @@ public class ParkingMenuActions {
                     currentUser.getUsername(),
                     currentUser.getId(),
                     billPreview.ticket().getTicketCode(),
-                    paymentMethod
+                    paymentMethod,
+                    billPreview.exitTime()
             );
             ReceiptPrinter.printCheckOutReceipt(receipt);
         } catch (ValidationException | SpotOperationException businessException) {

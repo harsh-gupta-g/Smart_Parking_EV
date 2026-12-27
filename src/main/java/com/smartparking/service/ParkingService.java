@@ -1,6 +1,6 @@
 package com.smartparking.service;
 
-import com.smartparking.config.DatabaseConnection;
+import com.smartparking.config.TransactionRunner;
 import com.smartparking.exception.DatabaseException;
 import com.smartparking.exception.SpotOperationException;
 import com.smartparking.exception.ValidationException;
@@ -31,8 +31,6 @@ import com.smartparking.strategy.pricing.PricingStrategyFactory;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.sql.Connection;
-import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -52,6 +50,7 @@ public class ParkingService {
     private final PaymentRepository paymentRepository;
     private final AuditLogRepository auditLogRepository;
     private final SpotAllocationStrategy allocationStrategy;
+    private final TransactionRunner transactionRunner;
 
     public ParkingService(
             VehicleRepository vehicleRepository,
@@ -61,7 +60,8 @@ public class ParkingService {
             MonthlyPassRepository monthlyPassRepository,
             PaymentRepository paymentRepository,
             AuditLogRepository auditLogRepository,
-            SpotAllocationStrategy allocationStrategy
+            SpotAllocationStrategy allocationStrategy,
+            TransactionRunner transactionRunner
     ) {
         this.vehicleRepository = Objects.requireNonNull(vehicleRepository);
         this.spotRepository = Objects.requireNonNull(spotRepository);
@@ -71,6 +71,7 @@ public class ParkingService {
         this.paymentRepository = Objects.requireNonNull(paymentRepository);
         this.auditLogRepository = Objects.requireNonNull(auditLogRepository);
         this.allocationStrategy = Objects.requireNonNull(allocationStrategy);
+        this.transactionRunner = Objects.requireNonNull(transactionRunner);
     }
 
     public CheckInResult checkIn(
@@ -82,87 +83,85 @@ public class ParkingService {
     ) throws ValidationException, SpotOperationException {
         String normalizedPlate = normalizeLicensePlate(rawLicensePlate);
 
-        Optional<ParkingTicket> existingTicket = ticketRepository.findActiveByPlate(normalizedPlate);
-        if (existingTicket.isPresent()) {
-            throw new SpotOperationException(
-                    "Vehicle " + normalizedPlate
-                            + " already has an ACTIVE ticket: "
-                            + existingTicket.get().getTicketCode()
+        return transactionRunner.inTransaction(connection -> {
+            Vehicle persistedVehicle = vehicleRepository.findOrCreate(
+                    connection, normalizedPlate, vehicleType, chargingRequested
             );
-        }
-
-        boolean hasMonthlyPass = monthlyPassRepository.findActiveByPlate(normalizedPlate, LocalDate.now()).isPresent();
-
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                List<ParkingSpot> allSpots = spotRepository.findAllOrdered(connection);
-                Vehicle candidateVehicle = VehicleFactory.create(0L, normalizedPlate, vehicleType, chargingRequested);
-                ParkingSpot chosenSpot = allocationStrategy.findBestSpot(allSpots, candidateVehicle)
-                        .orElseThrow(() -> new SpotOperationException(
-                                buildNoSpotMessage(vehicleType, chargingRequested)
-                        ));
-
-                ParkingSpot lockedSpot = spotRepository.findByIdForUpdate(connection, chosenSpot.getId())
-                        .orElseThrow(() -> new SpotOperationException("Allocated spot no longer exists."));
-                if (lockedSpot.getStatus() != SpotStatus.AVAILABLE) {
-                    throw new SpotOperationException(
-                            "Spot " + lockedSpot.getSpotCode() + " was just occupied by another gate. Please retry."
-                    );
-                }
-
-                Vehicle persistedVehicle = vehicleRepository.findOrCreate(
-                        connection, normalizedPlate, vehicleType, chargingRequested
+            if (persistedVehicle.getType() != vehicleType) {
+                throw new SpotOperationException(
+                        "Vehicle " + normalizedPlate
+                                + " is already registered as " + persistedVehicle.getType()
+                                + " (selected " + vehicleType + "). Existing vehicle type was preserved."
                 );
-                RateType billedRateType = allocationStrategy.resolveBilledRateType(
-                        persistedVehicle, lockedSpot, false
-                );
-                boolean overflowRateProtected = billedRateType != lockedSpot.getDefaultRateType();
-                BigDecimal surgeMultiplier = resolveSurgeMultiplier(allSpots);
-
-                spotRepository.updateStatus(connection, lockedSpot.getId(), SpotStatus.OCCUPIED);
-
-                LocalDateTime entryTime = LocalDateTime.now();
-                String ticketCode = ticketRepository.generateNextTicketCode(connection, entryTime.toLocalDate());
-                ParkingTicket ticketDraft = new ParkingTicket(
-                        0L,
-                        ticketCode,
-                        persistedVehicle.getId(),
-                        normalizedPlate,
-                        vehicleType,
-                        lockedSpot.getId(),
-                        lockedSpot.getSpotCode(),
-                        lockedSpot.getSpotType(),
-                        lockedSpot.getFloorNumber(),
-                        billedRateType,
-                        surgeMultiplier,
-                        hasMonthlyPass,
-                        entryTime,
-                        null,
-                        TicketStatus.ACTIVE,
-                        actorUserId
-                );
-
-                ParkingTicket savedTicket = ticketRepository.save(connection, ticketDraft);
-                String auditDetails = String.format(
-                        "Plate=%s, Type=%s, Spot=%s, Rate=%s, Surge=%.2fx, Pass=%s",
-                        normalizedPlate, vehicleType, lockedSpot.getSpotCode(),
-                        billedRateType, surgeMultiplier, hasMonthlyPass
-                );
-                auditLogRepository.log(connection, actorUsername, "CHECK_IN", ticketCode, auditDetails);
-
-                connection.commit();
-                lockedSpot.setStatus(SpotStatus.OCCUPIED);
-                return new CheckInResult(savedTicket, lockedSpot, overflowRateProtected);
-            } catch (SpotOperationException | RuntimeException exception) {
-                connection.rollback();
-                throw exception;
-            } finally {
-                connection.setAutoCommit(true);
             }
-        } catch (SQLException sqlException) {
-            throw new DatabaseException("Transaction failed during vehicle check-in", sqlException);
-        }
+
+            Optional<ParkingTicket> existingTicket = ticketRepository.findActiveByPlate(connection, normalizedPlate);
+            if (existingTicket.isPresent()) {
+                throw new SpotOperationException(
+                        "Vehicle " + normalizedPlate
+                                + " already has an ACTIVE ticket: "
+                                + existingTicket.get().getTicketCode()
+                );
+            }
+
+            boolean hasMonthlyPass = monthlyPassRepository.findActiveByPlate(normalizedPlate, LocalDate.now())
+                    .isPresent();
+
+            List<ParkingSpot> allSpots = spotRepository.findAllOrdered(connection);
+            Vehicle candidateVehicle = VehicleFactory.create(0L, normalizedPlate, vehicleType, chargingRequested);
+            ParkingSpot chosenSpot = allocationStrategy.findBestSpot(allSpots, candidateVehicle)
+                    .orElseThrow(() -> new SpotOperationException(
+                            buildNoSpotMessage(vehicleType, chargingRequested)
+                    ));
+
+            ParkingSpot lockedSpot = spotRepository.findByIdForUpdate(connection, chosenSpot.getId())
+                    .orElseThrow(() -> new SpotOperationException("Allocated spot no longer exists."));
+            if (lockedSpot.getStatus() != SpotStatus.AVAILABLE) {
+                throw new SpotOperationException(
+                        "Spot " + lockedSpot.getSpotCode() + " was just occupied by another gate. Please retry."
+                );
+            }
+
+            RateType billedRateType = allocationStrategy.resolveBilledRateType(
+                    persistedVehicle, lockedSpot, false
+            );
+            boolean overflowRateProtected = billedRateType != lockedSpot.getDefaultRateType();
+            BigDecimal surgeMultiplier = resolveSurgeMultiplier(allSpots);
+
+            spotRepository.updateStatus(connection, lockedSpot.getId(), SpotStatus.OCCUPIED);
+
+            LocalDateTime entryTime = LocalDateTime.now();
+            String ticketCode = ticketRepository.generateNextTicketCode(connection, entryTime.toLocalDate());
+            ParkingTicket ticketDraft = new ParkingTicket(
+                    0L,
+                    ticketCode,
+                    persistedVehicle.getId(),
+                    normalizedPlate,
+                    vehicleType,
+                    lockedSpot.getId(),
+                    lockedSpot.getSpotCode(),
+                    lockedSpot.getSpotType(),
+                    lockedSpot.getFloorNumber(),
+                    billedRateType,
+                    surgeMultiplier,
+                    hasMonthlyPass,
+                    entryTime,
+                    null,
+                    TicketStatus.ACTIVE,
+                    actorUserId
+            );
+
+            ParkingTicket savedTicket = ticketRepository.save(connection, ticketDraft);
+            String auditDetails = String.format(
+                    "Plate=%s, Type=%s, Spot=%s, Rate=%s, Surge=%.2fx, Pass=%s",
+                    normalizedPlate, vehicleType, lockedSpot.getSpotCode(),
+                    billedRateType, surgeMultiplier, hasMonthlyPass
+            );
+            auditLogRepository.log(connection, actorUsername, "CHECK_IN", ticketCode, auditDetails);
+
+            lockedSpot.setStatus(SpotStatus.OCCUPIED);
+            return new CheckInResult(savedTicket, lockedSpot, overflowRateProtected);
+        });
     }
 
     public BillBreakdown previewBill(String rawTicketCodeOrPlate)
@@ -179,57 +178,56 @@ public class ParkingService {
             String rawTicketCodeOrPlate,
             PaymentMethod paymentMethod
     ) throws ValidationException, SpotOperationException {
+        return checkOut(actorUsername, actorUserId, rawTicketCodeOrPlate, paymentMethod, null);
+    }
+
+    public CheckOutReceipt checkOut(
+            String actorUsername,
+            long actorUserId,
+            String rawTicketCodeOrPlate,
+            PaymentMethod paymentMethod,
+            LocalDateTime quotedExitTime
+    ) throws ValidationException, SpotOperationException {
         String lookupKey = normalizeLookupKey(rawTicketCodeOrPlate);
         if (paymentMethod == null) {
             throw new ValidationException("Payment method is required.");
         }
 
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                ParkingTicket activeTicket = ticketRepository.findActiveByCodeOrPlateForUpdate(connection, lookupKey)
-                        .orElseThrow(() -> new SpotOperationException("No active ticket found for '" + lookupKey + "'."));
+        return transactionRunner.inTransaction(connection -> {
+            ParkingTicket activeTicket = ticketRepository.findActiveByCodeOrPlateForUpdate(connection, lookupKey)
+                    .orElseThrow(() -> new SpotOperationException("No active ticket found for '" + lookupKey + "'."));
 
-                ParkingSpot lockedSpot = spotRepository.findByIdForUpdate(connection, activeTicket.getSpotId())
-                        .orElseThrow(() -> new SpotOperationException("Assigned spot no longer exists."));
+            ParkingSpot lockedSpot = spotRepository.findByIdForUpdate(connection, activeTicket.getSpotId())
+                    .orElseThrow(() -> new SpotOperationException("Assigned spot no longer exists."));
 
-                LocalDateTime exitTime = LocalDateTime.now();
-                BillBreakdown billBreakdown = calculateBill(activeTicket, exitTime);
+            LocalDateTime exitTime = quotedExitTime != null ? quotedExitTime : LocalDateTime.now();
+            BillBreakdown billBreakdown = calculateBill(activeTicket, exitTime);
 
-                ticketRepository.markCompleted(connection, activeTicket.getId(), exitTime);
-                Payment savedPayment = paymentRepository.save(connection, new Payment(
-                        0L,
-                        activeTicket.getId(),
-                        billBreakdown.parkingFee(),
-                        billBreakdown.chargingFee(),
-                        billBreakdown.idleFee(),
-                        billBreakdown.totalAmount(),
-                        paymentMethod,
-                        exitTime,
-                        actorUserId
-                ));
-                spotRepository.updateStatus(connection, lockedSpot.getId(), SpotStatus.AVAILABLE);
+            ticketRepository.markCompleted(connection, activeTicket.getId(), exitTime);
+            Payment savedPayment = paymentRepository.save(connection, new Payment(
+                    0L,
+                    activeTicket.getId(),
+                    billBreakdown.parkingFee(),
+                    billBreakdown.chargingFee(),
+                    billBreakdown.idleFee(),
+                    billBreakdown.totalAmount(),
+                    paymentMethod,
+                    exitTime,
+                    actorUserId
+            ));
+            spotRepository.updateStatus(connection, lockedSpot.getId(), SpotStatus.AVAILABLE);
 
-                String auditDetails = String.format(
-                        "Plate=%s, Spot=%s, Total=%.2f, Method=%s",
-                        activeTicket.getLicensePlate(), lockedSpot.getSpotCode(),
-                        billBreakdown.totalAmount(), paymentMethod
-                );
-                auditLogRepository.log(
-                        connection, actorUsername, "CHECK_OUT", activeTicket.getTicketCode(), auditDetails
-                );
+            String auditDetails = String.format(
+                    "Plate=%s, Spot=%s, Total=%.2f, Method=%s",
+                    activeTicket.getLicensePlate(), lockedSpot.getSpotCode(),
+                    billBreakdown.totalAmount(), paymentMethod
+            );
+            auditLogRepository.log(
+                    connection, actorUsername, "CHECK_OUT", activeTicket.getTicketCode(), auditDetails
+            );
 
-                connection.commit();
-                return new CheckOutReceipt(billBreakdown, savedPayment);
-            } catch (SpotOperationException | RuntimeException exception) {
-                connection.rollback();
-                throw exception;
-            } finally {
-                connection.setAutoCommit(true);
-            }
-        } catch (SQLException sqlException) {
-            throw new DatabaseException("Transaction failed during vehicle check-out", sqlException);
-        }
+            return new CheckOutReceipt(billBreakdown, savedPayment);
+        });
     }
 
     public List<ParkingTicket> getActiveTickets() {
@@ -246,7 +244,9 @@ public class ParkingService {
                 .map(Boolean::parseBoolean)
                 .orElse(true);
 
-        PricingStrategy pricingStrategy = PricingStrategyFactory.resolve(ticket.getEntryTime(), weekendFlatEnabled);
+        PricingStrategy pricingStrategy = PricingStrategyFactory.resolve(
+                ticket.getEntryTime(), exitTime, weekendFlatEnabled
+        );
         long durationMinutes = PricingStrategy.calculateDurationMinutes(ticket.getEntryTime(), exitTime);
         long billableHours = PricingStrategy.calculateBillableHours(durationMinutes);
 

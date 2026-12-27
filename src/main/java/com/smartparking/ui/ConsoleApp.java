@@ -60,7 +60,7 @@ public class ConsoleApp {
 
     private void handleLogin() {
         String username = consoleInput.readNonEmptyString("Username: ");
-        String password = consoleInput.readNonEmptyString("Password: ");
+        String password = consoleInput.readNonEmptyPassword("Password: ");
 
         try {
             User authenticatedUser = authService.login(username, password);
