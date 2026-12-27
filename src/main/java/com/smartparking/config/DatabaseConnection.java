@@ -5,20 +5,44 @@ import com.smartparking.exception.DatabaseException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.Objects;
 
 public final class DatabaseConnection {
 
-    private static final DatabaseConfig DATABASE_CONFIG = DatabaseConfig.load();
+    private static volatile DatabaseConfig databaseConfig;
 
     private DatabaseConnection() {
     }
 
+    public static void configure(DatabaseConfig config) {
+        databaseConfig = Objects.requireNonNull(config, "DatabaseConfig must not be null");
+    }
+
+    private static DatabaseConfig getDatabaseConfig() {
+        DatabaseConfig currentConfig = databaseConfig;
+        if (currentConfig == null) {
+            synchronized (DatabaseConnection.class) {
+                currentConfig = databaseConfig;
+                if (currentConfig == null) {
+                    try {
+                        currentConfig = DatabaseConfig.load();
+                    } catch (IllegalStateException illegalStateException) {
+                        throw new DatabaseException(illegalStateException.getMessage(), illegalStateException);
+                    }
+                    databaseConfig = currentConfig;
+                }
+            }
+        }
+        return currentConfig;
+    }
+
     public static Connection getConnection() {
+        DatabaseConfig activeConfig = getDatabaseConfig();
         try {
             return DriverManager.getConnection(
-                    DATABASE_CONFIG.getUrl(),
-                    DATABASE_CONFIG.getUsername(),
-                    DATABASE_CONFIG.getPassword()
+                    activeConfig.getUrl(),
+                    activeConfig.getUsername(),
+                    activeConfig.getPassword()
             );
         } catch (SQLException sqlException) {
             throw new DatabaseException("Unable to connect to MySQL database: " + sqlException.getMessage(), sqlException);

@@ -1,5 +1,7 @@
 package com.smartparking;
 
+import com.smartparking.config.JdbcTransactionRunner;
+import com.smartparking.config.TransactionRunner;
 import com.smartparking.repository.AuditLogRepository;
 import com.smartparking.repository.FloorRepository;
 import com.smartparking.repository.ParkingSpotRepository;
@@ -25,8 +27,14 @@ public class Main {
         ParkingSpotRepository spotRepository = new JdbcParkingSpotRepository();
         AuditLogRepository auditLogRepository = new JdbcAuditLogRepository();
 
+        TransactionRunner transactionRunner = new JdbcTransactionRunner();
         AuthService authService = new AuthService(userRepository);
-        FacilityService facilityService = new FacilityService(floorRepository, spotRepository, auditLogRepository);
+        FacilityService facilityService = new FacilityService(
+                floorRepository,
+                spotRepository,
+                auditLogRepository,
+                transactionRunner
+        );
 
         try (Scanner scanner = new Scanner(System.in)) {
             ConsoleInput consoleInput = new ConsoleInput(scanner);

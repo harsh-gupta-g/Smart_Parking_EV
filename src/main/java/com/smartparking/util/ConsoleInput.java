@@ -1,8 +1,10 @@
 package com.smartparking.util;
 
+import java.io.Console;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.util.Arrays;
 import java.util.Scanner;
 
 public final class ConsoleInput {
@@ -23,6 +25,25 @@ public final class ConsoleInput {
             String inputValue = readLine(prompt);
             if (!inputValue.isEmpty()) {
                 return inputValue;
+            }
+            System.out.println("Input cannot be empty. Please try again.");
+        }
+    }
+
+    public String readNonEmptyPassword(String prompt) {
+        Console systemConsole = System.console();
+        if (systemConsole == null) {
+            return readNonEmptyString(prompt);
+        }
+        while (true) {
+            char[] passwordCharacters = systemConsole.readPassword("%s", prompt);
+            if (passwordCharacters == null) {
+                return readNonEmptyString(prompt);
+            }
+            String enteredPassword = new String(passwordCharacters).trim();
+            Arrays.fill(passwordCharacters, ' ');
+            if (!enteredPassword.isEmpty()) {
+                return enteredPassword;
             }
             System.out.println("Input cannot be empty. Please try again.");
         }
