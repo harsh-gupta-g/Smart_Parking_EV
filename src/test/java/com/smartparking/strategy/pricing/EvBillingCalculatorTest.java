@@ -1,12 +1,18 @@
 package com.smartparking.strategy.pricing;
 
+import com.smartparking.model.ChargingSession;
+import com.smartparking.model.enums.ChargingStatus;
+import com.smartparking.model.enums.SpotType;
+import com.smartparking.strategy.pricing.EvBillingCalculator.IdleChargeSummary;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EvBillingCalculatorTest {
 
@@ -73,5 +79,46 @@ class EvBillingCalculatorTest {
                 IllegalArgumentException.class,
                 () -> EvBillingCalculator.calculateEnergyFee(new BigDecimal("-1.0"), new BigDecimal("15.00"))
         );
+    }
+
+    @Test
+    void maxDeliverableKwhShouldScaleByChargerRatingAndElapsedMinutes() {
+        LocalDateTime startTime = LocalDateTime.of(2026, 12, 18, 10, 0, 0);
+        LocalDateTime twoHoursLater = LocalDateTime.of(2026, 12, 18, 12, 0, 0);
+        LocalDateTime thirtySecondsLater = LocalDateTime.of(2026, 12, 18, 10, 0, 30);
+
+        assertEquals(
+                new BigDecimal("14.00"),
+                EvBillingCalculator.calculateMaxDeliverableKwh(startTime, twoHoursLater, new BigDecimal("7.0"))
+        );
+        assertTrue(
+                EvBillingCalculator.calculateMaxDeliverableKwh(startTime, thirtySecondsLater, new BigDecimal("7.0"))
+                        .compareTo(BigDecimal.ZERO) > 0
+        );
+    }
+
+    @Test
+    void evaluateLiveBayIdleShouldApplyOnlyToLatestStoppedSessionOnCurrentEvSpot() {
+        LocalDateTime stopTime = LocalDateTime.of(2026, 12, 18, 11, 0);
+        LocalDateTime evaluationTime = LocalDateTime.of(2026, 12, 18, 11, 35);
+        ChargingSession stoppedSession = new ChargingSession(
+                1L, 10L, 5L, "F1-EV01", new BigDecimal("7.0"), new BigDecimal("12.00"),
+                LocalDateTime.of(2026, 12, 18, 10, 0), stopTime,
+                new BigDecimal("7.00"), new BigDecimal("84.00"), 0, BigDecimal.ZERO, ChargingStatus.STOPPED
+        );
+
+        IdleChargeSummary onEvBay = EvBillingCalculator.evaluateLiveBayIdle(
+                List.of(stoppedSession), SpotType.EV_CHARGING, 5L, evaluationTime, 15, new BigDecimal("2.00")
+        );
+        assertTrue(onEvBay.targetStoppedSession().isPresent());
+        assertEquals(20L, onEvBay.billableIdleMinutes());
+        assertEquals(new BigDecimal("40.00"), onEvBay.idleFee());
+
+        IdleChargeSummary afterRelocation = EvBillingCalculator.evaluateLiveBayIdle(
+                List.of(stoppedSession), SpotType.COMPACT, 2L, evaluationTime, 15, new BigDecimal("2.00")
+        );
+        assertTrue(afterRelocation.targetStoppedSession().isEmpty());
+        assertEquals(0L, afterRelocation.billableIdleMinutes());
+        assertEquals(new BigDecimal("0.00"), afterRelocation.idleFee());
     }
 }

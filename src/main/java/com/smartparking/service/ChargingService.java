@@ -1,6 +1,6 @@
 package com.smartparking.service;
 
-import com.smartparking.config.DatabaseConnection;
+import com.smartparking.config.TransactionRunner;
 import com.smartparking.exception.DatabaseException;
 import com.smartparking.exception.SpotOperationException;
 import com.smartparking.exception.ValidationException;
@@ -18,11 +18,11 @@ import com.smartparking.repository.ParkingSpotRepository;
 import com.smartparking.repository.ParkingTicketRepository;
 import com.smartparking.repository.TariffRepository;
 import com.smartparking.strategy.pricing.EvBillingCalculator;
+import com.smartparking.strategy.pricing.EvBillingCalculator.IdleChargeSummary;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Connection;
-import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
@@ -34,19 +34,22 @@ public class ChargingService {
     private final ChargingSessionRepository chargingSessionRepository;
     private final TariffRepository tariffRepository;
     private final AuditLogRepository auditLogRepository;
+    private final TransactionRunner transactionRunner;
 
     public ChargingService(
             ParkingTicketRepository ticketRepository,
             ParkingSpotRepository spotRepository,
             ChargingSessionRepository chargingSessionRepository,
             TariffRepository tariffRepository,
-            AuditLogRepository auditLogRepository
+            AuditLogRepository auditLogRepository,
+            TransactionRunner transactionRunner
     ) {
         this.ticketRepository = Objects.requireNonNull(ticketRepository);
         this.spotRepository = Objects.requireNonNull(spotRepository);
         this.chargingSessionRepository = Objects.requireNonNull(chargingSessionRepository);
         this.tariffRepository = Objects.requireNonNull(tariffRepository);
         this.auditLogRepository = Objects.requireNonNull(auditLogRepository);
+        this.transactionRunner = Objects.requireNonNull(transactionRunner);
     }
 
     public EvStatusSummary getChargingStatus(String rawTicketCodeOrPlate)
@@ -80,23 +83,18 @@ public class ChargingService {
                     evaluationTime,
                     activeSession.getChargerKw()
             );
-        } else if (latestStoppedSession != null
-                && activeTicket.getSpotType() == SpotType.EV_CHARGING
-                && latestStoppedSession.getSpotId() == activeTicket.getSpotId()
-                && latestStoppedSession.getEndTime() != null) {
-            remainingGraceMinutes = EvBillingCalculator.calculateRemainingGraceMinutes(
-                    latestStoppedSession.getEndTime(),
+        } else {
+            IdleChargeSummary idleSummary = EvBillingCalculator.evaluateLiveBayIdle(
+                    chargingSessions,
+                    activeTicket.getSpotType(),
+                    activeTicket.getSpotId(),
                     evaluationTime,
-                    evTariffConfig.getEvGraceMinutes()
+                    evTariffConfig.getEvGraceMinutes(),
+                    evTariffConfig.getEvIdlePerMin()
             );
-            currentIdleMinutes = EvBillingCalculator.calculateBillableIdleMinutes(
-                    latestStoppedSession.getEndTime(),
-                    evaluationTime,
-                    evTariffConfig.getEvGraceMinutes()
-            );
-            currentIdleFee = EvBillingCalculator.calculateIdleFee(
-                    currentIdleMinutes, evTariffConfig.getEvIdlePerMin()
-            );
+            remainingGraceMinutes = idleSummary.remainingGraceMinutes();
+            currentIdleMinutes = idleSummary.billableIdleMinutes();
+            currentIdleFee = idleSummary.idleFee();
         }
 
         return new EvStatusSummary(
@@ -119,55 +117,44 @@ public class ChargingService {
         String lookupKey = normalizeLookupKey(rawTicketCodeOrPlate);
         TariffConfig evTariffConfig = getEvTariff();
 
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                ParkingTicket activeTicket = ticketRepository.findActiveByCodeOrPlateForUpdate(connection, lookupKey)
-                        .orElseThrow(() -> new SpotOperationException("No active ticket found for '" + lookupKey + "'."));
+        return transactionRunner.inTransaction(connection -> {
+            ParkingTicket activeTicket = ticketRepository.findActiveByCodeOrPlateForUpdate(connection, lookupKey)
+                    .orElseThrow(() -> new SpotOperationException("No active ticket found for '" + lookupKey + "'."));
 
-                if (activeTicket.getSpotType() != SpotType.EV_CHARGING) {
-                    throw new SpotOperationException(
-                            "Spot " + activeTicket.getSpotCode()
-                                    + " is " + activeTicket.getSpotType()
-                                    + ", not an EV charging bay."
-                    );
-                }
-
-                if (chargingSessionRepository.findActiveByTicketIdForUpdate(connection, activeTicket.getId()).isPresent()) {
-                    throw new SpotOperationException(
-                            "Ticket " + activeTicket.getTicketCode() + " already has an active EV charging session."
-                    );
-                }
-
-                ParkingSpot assignedSpot = spotRepository.findByIdForUpdate(connection, activeTicket.getSpotId())
-                        .orElseThrow(() -> new SpotOperationException("Assigned EV spot not found."));
-
-                ChargingSession createdSession = startSessionInTransaction(
-                        connection,
-                        activeTicket.getId(),
-                        assignedSpot,
-                        evTariffConfig,
-                        LocalDateTime.now()
+            if (activeTicket.getSpotType() != SpotType.EV_CHARGING) {
+                throw new SpotOperationException(
+                        "Spot " + activeTicket.getSpotCode()
+                                + " is " + activeTicket.getSpotType()
+                                + ", not an EV charging bay."
                 );
-
-                auditLogRepository.log(
-                        connection,
-                        actorUsername,
-                        "EV_START",
-                        activeTicket.getTicketCode(),
-                        String.format("Spot=%s, Charger=%.1fkW", assignedSpot.getSpotCode(), assignedSpot.getChargerKw())
-                );
-                connection.commit();
-                return createdSession;
-            } catch (SpotOperationException | RuntimeException exception) {
-                connection.rollback();
-                throw exception;
-            } finally {
-                connection.setAutoCommit(true);
             }
-        } catch (SQLException sqlException) {
-            throw new DatabaseException("Transaction failed while starting EV charging", sqlException);
-        }
+
+            if (chargingSessionRepository.findActiveByTicketIdForUpdate(connection, activeTicket.getId()).isPresent()) {
+                throw new SpotOperationException(
+                        "Ticket " + activeTicket.getTicketCode() + " already has an active EV charging session."
+                );
+            }
+
+            ParkingSpot assignedSpot = spotRepository.findByIdForUpdate(connection, activeTicket.getSpotId())
+                    .orElseThrow(() -> new SpotOperationException("Assigned EV spot not found."));
+
+            ChargingSession createdSession = startSessionInTransaction(
+                    connection,
+                    activeTicket.getId(),
+                    assignedSpot,
+                    evTariffConfig,
+                    LocalDateTime.now()
+            );
+
+            auditLogRepository.log(
+                    connection,
+                    actorUsername,
+                    "EV_START",
+                    activeTicket.getTicketCode(),
+                    String.format("Spot=%s, Charger=%.1fkW", assignedSpot.getSpotCode(), assignedSpot.getChargerKw())
+            );
+            return createdSession;
+        });
     }
 
     public ChargingSession stopCharging(
@@ -180,46 +167,65 @@ public class ChargingService {
             throw new ValidationException("Meter kWh cannot be negative.");
         }
 
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                ParkingTicket activeTicket = ticketRepository.findActiveByCodeOrPlateForUpdate(connection, lookupKey)
-                        .orElseThrow(() -> new SpotOperationException("No active ticket found for '" + lookupKey + "'."));
+        return transactionRunner.<ChargingSession, SpotOperationException, ValidationException>inTransactionWith(
+                connection -> {
+            ParkingTicket activeTicket = ticketRepository.findActiveByCodeOrPlateForUpdate(connection, lookupKey)
+                    .orElseThrow(() -> new SpotOperationException("No active ticket found for '" + lookupKey + "'."));
 
-                ChargingSession activeSession = chargingSessionRepository
-                        .findActiveByTicketIdForUpdate(connection, activeTicket.getId())
-                        .orElseThrow(() -> new SpotOperationException(
-                                "Ticket " + activeTicket.getTicketCode() + " has no active EV charging session."
-                        ));
+            ChargingSession activeSession = chargingSessionRepository
+                    .findActiveByTicketIdForUpdate(connection, activeTicket.getId())
+                    .orElseThrow(() -> new SpotOperationException(
+                            "Ticket " + activeTicket.getTicketCode() + " has no active EV charging session."
+                    ));
 
-                ChargingSession stoppedSession = stopSessionInTransaction(
-                        connection,
-                        activeSession,
-                        manualKwhOrNull,
-                        LocalDateTime.now()
-                );
+            LocalDateTime stopTime = LocalDateTime.now();
+            validateManualKwhReading(manualKwhOrNull, activeSession, stopTime);
 
-                auditLogRepository.log(
-                        connection,
-                        actorUsername,
-                        "EV_STOP",
-                        activeTicket.getTicketCode(),
-                        String.format(
-                                "kWh=%.2f, EnergyFee=%.2f",
-                                stoppedSession.getKwhConsumed(),
-                                stoppedSession.getEnergyFee()
-                        )
-                );
-                connection.commit();
-                return stoppedSession;
-            } catch (SpotOperationException | RuntimeException exception) {
-                connection.rollback();
-                throw exception;
-            } finally {
-                connection.setAutoCommit(true);
-            }
-        } catch (SQLException sqlException) {
-            throw new DatabaseException("Transaction failed while stopping EV charging", sqlException);
+            ChargingSession stoppedSession = stopSessionInTransaction(
+                    connection,
+                    activeSession,
+                    manualKwhOrNull,
+                    stopTime
+            );
+
+            auditLogRepository.log(
+                    connection,
+                    actorUsername,
+                    "EV_STOP",
+                    activeTicket.getTicketCode(),
+                    String.format(
+                            "kWh=%.2f, EnergyFee=%.2f",
+                            stoppedSession.getKwhConsumed(),
+                            stoppedSession.getEnergyFee()
+                    )
+            );
+            return stoppedSession;
+        });
+    }
+
+    public void validateManualKwhReading(
+            BigDecimal manualKwhOrNull,
+            ChargingSession activeSession,
+            LocalDateTime endTime
+    ) throws ValidationException {
+        if (manualKwhOrNull == null) {
+            return;
+        }
+        if (manualKwhOrNull.compareTo(BigDecimal.ZERO) < 0) {
+            throw new ValidationException("Meter kWh cannot be negative.");
+        }
+        BigDecimal maxDeliverableKwh = EvBillingCalculator.calculateMaxDeliverableKwh(
+                activeSession.getStartTime(),
+                endTime,
+                activeSession.getChargerKw()
+        );
+        if (manualKwhOrNull.compareTo(maxDeliverableKwh) > 0) {
+            throw new ValidationException(String.format(
+                    "Meter reading %.2f kWh exceeds maximum deliverable %.2f kWh for a %.1f kW charger.",
+                    manualKwhOrNull,
+                    maxDeliverableKwh,
+                    activeSession.getChargerKw()
+            ));
         }
     }
 

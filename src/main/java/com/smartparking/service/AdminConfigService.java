@@ -1,7 +1,6 @@
 package com.smartparking.service;
 
-import com.smartparking.config.DatabaseConnection;
-import com.smartparking.exception.DatabaseException;
+import com.smartparking.config.TransactionRunner;
 import com.smartparking.exception.SpotOperationException;
 import com.smartparking.exception.ValidationException;
 import com.smartparking.model.MonthlyPass;
@@ -14,8 +13,6 @@ import com.smartparking.repository.TariffRepository;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.sql.Connection;
-import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -26,15 +23,18 @@ public class AdminConfigService {
     private final TariffRepository tariffRepository;
     private final MonthlyPassRepository monthlyPassRepository;
     private final AuditLogRepository auditLogRepository;
+    private final TransactionRunner transactionRunner;
 
     public AdminConfigService(
             TariffRepository tariffRepository,
             MonthlyPassRepository monthlyPassRepository,
-            AuditLogRepository auditLogRepository
+            AuditLogRepository auditLogRepository,
+            TransactionRunner transactionRunner
     ) {
         this.tariffRepository = Objects.requireNonNull(tariffRepository);
         this.monthlyPassRepository = Objects.requireNonNull(monthlyPassRepository);
         this.auditLogRepository = Objects.requireNonNull(auditLogRepository);
+        this.transactionRunner = Objects.requireNonNull(transactionRunner);
     }
 
     public List<TariffConfig> getAllTariffs() {
@@ -78,30 +78,20 @@ public class AdminConfigService {
                 evIdlePerMinute.setScale(2, RoundingMode.HALF_UP)
         );
 
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                tariffRepository.updateTariff(connection, updatedTariff);
-                String auditDetails = String.format(
-                        "Base=%.2f, Extra=%.2f, Weekend=%.2f, kWh=%.2f, Grace=%dm, Idle=%.2f",
-                        updatedTariff.getBaseFirst2Hrs(),
-                        updatedTariff.getExtraPerHour(),
-                        updatedTariff.getWeekendFlatRate(),
-                        updatedTariff.getEvPerKwh(),
-                        updatedTariff.getEvGraceMinutes(),
-                        updatedTariff.getEvIdlePerMin()
-                );
-                auditLogRepository.log(connection, actorUsername, "UPDATE_TARIFF", rateType.name(), auditDetails);
-                connection.commit();
-            } catch (RuntimeException runtimeException) {
-                connection.rollback();
-                throw runtimeException;
-            } finally {
-                connection.setAutoCommit(true);
-            }
-        } catch (SQLException sqlException) {
-            throw new DatabaseException("Transaction failed while updating tariff", sqlException);
-        }
+        transactionRunner.inTransaction(connection -> {
+            tariffRepository.updateTariff(connection, updatedTariff);
+            String auditDetails = String.format(
+                    "Base=%.2f, Extra=%.2f, Weekend=%.2f, kWh=%.2f, Grace=%dm, Idle=%.2f",
+                    updatedTariff.getBaseFirst2Hrs(),
+                    updatedTariff.getExtraPerHour(),
+                    updatedTariff.getWeekendFlatRate(),
+                    updatedTariff.getEvPerKwh(),
+                    updatedTariff.getEvGraceMinutes(),
+                    updatedTariff.getEvIdlePerMin()
+            );
+            auditLogRepository.log(connection, actorUsername, "UPDATE_TARIFF", rateType.name(), auditDetails);
+            return null;
+        });
     }
 
     public void updateOperationalSettings(
@@ -118,40 +108,30 @@ public class AdminConfigService {
         }
 
         BigDecimal scaledMultiplier = surgeMultiplier.setScale(2, RoundingMode.HALF_UP);
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                tariffRepository.upsertSetting(
-                        connection,
-                        "surge_occupancy_threshold_pct",
-                        String.valueOf(surgeThresholdPercent)
-                );
-                tariffRepository.upsertSetting(
-                        connection,
-                        "surge_multiplier",
-                        scaledMultiplier.toPlainString()
-                );
-                tariffRepository.upsertSetting(
-                        connection,
-                        "weekend_flat_enabled",
-                        String.valueOf(weekendFlatEnabled)
-                );
+        transactionRunner.inTransaction(connection -> {
+            tariffRepository.upsertSetting(
+                    connection,
+                    "surge_occupancy_threshold_pct",
+                    String.valueOf(surgeThresholdPercent)
+            );
+            tariffRepository.upsertSetting(
+                    connection,
+                    "surge_multiplier",
+                    scaledMultiplier.toPlainString()
+            );
+            tariffRepository.upsertSetting(
+                    connection,
+                    "weekend_flat_enabled",
+                    String.valueOf(weekendFlatEnabled)
+            );
 
-                String auditDetails = String.format(
-                        "SurgeThreshold=%d%%, Surge=%.2fx, WeekendFlat=%s",
-                        surgeThresholdPercent, scaledMultiplier, weekendFlatEnabled
-                );
-                auditLogRepository.log(connection, actorUsername, "UPDATE_SETTINGS", "FACILITY", auditDetails);
-                connection.commit();
-            } catch (RuntimeException runtimeException) {
-                connection.rollback();
-                throw runtimeException;
-            } finally {
-                connection.setAutoCommit(true);
-            }
-        } catch (SQLException sqlException) {
-            throw new DatabaseException("Transaction failed while updating system settings", sqlException);
-        }
+            String auditDetails = String.format(
+                    "SurgeThreshold=%d%%, Surge=%.2fx, WeekendFlat=%s",
+                    surgeThresholdPercent, scaledMultiplier, weekendFlatEnabled
+            );
+            auditLogRepository.log(connection, actorUsername, "UPDATE_SETTINGS", "FACILITY", auditDetails);
+            return null;
+        });
     }
 
     public List<MonthlyPass> getAllMonthlyPasses() {
@@ -179,30 +159,19 @@ public class AdminConfigService {
         }
 
         String trimmedHolderName = holderName.trim();
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                MonthlyPass savedPass = monthlyPassRepository.upsertPass(
-                        connection, normalizedPlate, trimmedHolderName, validFrom, validUntil
-                );
-                auditLogRepository.log(
-                        connection,
-                        actorUsername,
-                        "UPSERT_PASS",
-                        normalizedPlate,
-                        String.format("Holder=%s, %s to %s", trimmedHolderName, validFrom, validUntil)
-                );
-                connection.commit();
-                return savedPass;
-            } catch (RuntimeException runtimeException) {
-                connection.rollback();
-                throw runtimeException;
-            } finally {
-                connection.setAutoCommit(true);
-            }
-        } catch (SQLException sqlException) {
-            throw new DatabaseException("Transaction failed while saving monthly pass", sqlException);
-        }
+        return transactionRunner.inTransaction(connection -> {
+            MonthlyPass savedPass = monthlyPassRepository.upsertPass(
+                    connection, normalizedPlate, trimmedHolderName, validFrom, validUntil
+            );
+            auditLogRepository.log(
+                    connection,
+                    actorUsername,
+                    "UPSERT_PASS",
+                    normalizedPlate,
+                    String.format("Holder=%s, %s to %s", trimmedHolderName, validFrom, validUntil)
+            );
+            return savedPass;
+        });
     }
 
     public void deactivatePass(String actorUsername, String rawLicensePlate)
@@ -214,32 +183,22 @@ public class AdminConfigService {
             throw new ValidationException(illegalArgumentException.getMessage());
         }
 
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                boolean wasUpdated = monthlyPassRepository.deactivateByPlate(connection, normalizedPlate);
-                if (!wasUpdated) {
-                    throw new SpotOperationException(
-                            "No active monthly pass found for plate " + normalizedPlate + "."
-                    );
-                }
-                auditLogRepository.log(
-                        connection,
-                        actorUsername,
-                        "DEACTIVATE_PASS",
-                        normalizedPlate,
-                        "Monthly pass deactivated"
+        transactionRunner.inTransaction(connection -> {
+            boolean wasUpdated = monthlyPassRepository.deactivateByPlate(connection, normalizedPlate);
+            if (!wasUpdated) {
+                throw new SpotOperationException(
+                        "No active monthly pass found for plate " + normalizedPlate + "."
                 );
-                connection.commit();
-            } catch (SpotOperationException | RuntimeException exception) {
-                connection.rollback();
-                throw exception;
-            } finally {
-                connection.setAutoCommit(true);
             }
-        } catch (SQLException sqlException) {
-            throw new DatabaseException("Transaction failed while deactivating monthly pass", sqlException);
-        }
+            auditLogRepository.log(
+                    connection,
+                    actorUsername,
+                    "DEACTIVATE_PASS",
+                    normalizedPlate,
+                    "Monthly pass deactivated"
+            );
+            return null;
+        });
     }
 
     private void validateNonNegative(BigDecimal decimalValue, String fieldLabel) throws ValidationException {

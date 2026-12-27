@@ -11,5 +11,9 @@ public interface SpotAllocationStrategy {
 
     Optional<ParkingSpot> findBestSpot(List<ParkingSpot> availableSpots, Vehicle vehicle);
 
+    Optional<ParkingSpot> findBestStandardStagingSpot(List<ParkingSpot> availableSpots);
+
+    Optional<ParkingSpot> findBestAvailableEvSpot(List<ParkingSpot> availableSpots);
+
     RateType resolveBilledRateType(Vehicle vehicle, ParkingSpot assignedSpot, boolean explicitUpgrade);
 }

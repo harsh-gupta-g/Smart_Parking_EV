@@ -13,6 +13,8 @@ public interface ParkingTicketRepository {
 
     Optional<ParkingTicket> findActiveByPlate(String licensePlate);
 
+    Optional<ParkingTicket> findActiveByPlate(Connection connection, String licensePlate);
+
     Optional<ParkingTicket> findActiveByCodeOrPlate(String ticketCodeOrPlate);
 
     Optional<ParkingTicket> findActiveByCodeOrPlateForUpdate(Connection connection, String ticketCodeOrPlate);
