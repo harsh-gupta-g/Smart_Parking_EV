@@ -161,7 +161,8 @@ public class ParkingMenuActions {
                     currentUser.getId(),
                     billPreview.ticket().getTicketCode(),
                     paymentMethod,
-                    finalKwhOverride
+                    finalKwhOverride,
+                    billPreview.exitTime()
             );
             ReceiptPrinter.printCheckOutReceipt(receipt);
         } catch (ValidationException | SpotOperationException businessException) {

@@ -1,5 +1,7 @@
 package com.smartparking;
 
+import com.smartparking.config.JdbcTransactionRunner;
+import com.smartparking.config.TransactionRunner;
 import com.smartparking.repository.AlertRepository;
 import com.smartparking.repository.AuditLogRepository;
 import com.smartparking.repository.ChargingSessionRepository;
@@ -10,6 +12,7 @@ import com.smartparking.repository.ParkingSpotRepository;
 import com.smartparking.repository.ParkingTicketRepository;
 import com.smartparking.repository.PaymentRepository;
 import com.smartparking.repository.TariffRepository;
+import com.smartparking.repository.TicketSegmentRepository;
 import com.smartparking.repository.UserRepository;
 import com.smartparking.repository.VehicleRepository;
 import com.smartparking.repository.jdbc.JdbcAlertRepository;
@@ -22,6 +25,7 @@ import com.smartparking.repository.jdbc.JdbcParkingSpotRepository;
 import com.smartparking.repository.jdbc.JdbcParkingTicketRepository;
 import com.smartparking.repository.jdbc.JdbcPaymentRepository;
 import com.smartparking.repository.jdbc.JdbcTariffRepository;
+import com.smartparking.repository.jdbc.JdbcTicketSegmentRepository;
 import com.smartparking.repository.jdbc.JdbcUserRepository;
 import com.smartparking.repository.jdbc.JdbcVehicleRepository;
 import com.smartparking.service.AlertService;
@@ -54,18 +58,26 @@ public class Main {
         PaymentRepository paymentRepository = new JdbcPaymentRepository();
         ChargingSessionRepository chargingSessionRepository = new JdbcChargingSessionRepository();
         EvWaitlistRepository waitlistRepository = new JdbcEvWaitlistRepository();
+        TicketSegmentRepository ticketSegmentRepository = new JdbcTicketSegmentRepository();
         AlertRepository alertRepository = new JdbcAlertRepository();
 
         SpotAllocationStrategy allocationStrategy = new NearestSpotAllocationStrategy();
 
+        TransactionRunner transactionRunner = new JdbcTransactionRunner();
         AuthService authService = new AuthService(userRepository);
-        FacilityService facilityService = new FacilityService(floorRepository, spotRepository, auditLogRepository);
+        FacilityService facilityService = new FacilityService(
+                floorRepository,
+                spotRepository,
+                auditLogRepository,
+                transactionRunner
+        );
         ChargingService chargingService = new ChargingService(
                 ticketRepository,
                 spotRepository,
                 chargingSessionRepository,
                 tariffRepository,
-                auditLogRepository
+                auditLogRepository,
+                transactionRunner
         );
         ParkingService parkingService = new ParkingService(
                 vehicleRepository,
@@ -76,17 +88,22 @@ public class Main {
                 paymentRepository,
                 chargingSessionRepository,
                 waitlistRepository,
+                ticketSegmentRepository,
                 auditLogRepository,
                 chargingService,
-                allocationStrategy
+                allocationStrategy,
+                transactionRunner
         );
         EvWaitlistService waitlistService = new EvWaitlistService(
                 waitlistRepository,
                 ticketRepository,
                 spotRepository,
                 chargingSessionRepository,
+                ticketSegmentRepository,
                 auditLogRepository,
-                chargingService
+                chargingService,
+                allocationStrategy,
+                transactionRunner
         );
         AlertService alertService = new AlertService(alertRepository, facilityService, chargingService);
 

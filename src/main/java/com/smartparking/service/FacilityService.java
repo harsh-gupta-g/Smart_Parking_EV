@@ -1,7 +1,6 @@
 package com.smartparking.service;
 
-import com.smartparking.config.DatabaseConnection;
-import com.smartparking.exception.DatabaseException;
+import com.smartparking.config.TransactionRunner;
 import com.smartparking.exception.SpotOperationException;
 import com.smartparking.exception.ValidationException;
 import com.smartparking.model.Floor;
@@ -13,8 +12,6 @@ import com.smartparking.repository.FloorRepository;
 import com.smartparking.repository.ParkingSpotRepository;
 
 import java.math.BigDecimal;
-import java.sql.Connection;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,15 +23,18 @@ public class FacilityService {
     private final FloorRepository floorRepository;
     private final ParkingSpotRepository spotRepository;
     private final AuditLogRepository auditLogRepository;
+    private final TransactionRunner transactionRunner;
 
     public FacilityService(
             FloorRepository floorRepository,
             ParkingSpotRepository spotRepository,
-            AuditLogRepository auditLogRepository
+            AuditLogRepository auditLogRepository,
+            TransactionRunner transactionRunner
     ) {
         this.floorRepository = Objects.requireNonNull(floorRepository);
         this.spotRepository = Objects.requireNonNull(spotRepository);
         this.auditLogRepository = Objects.requireNonNull(auditLogRepository);
+        this.transactionRunner = Objects.requireNonNull(transactionRunner);
     }
 
     public List<Floor> getAllFloors() {
@@ -73,28 +73,17 @@ public class FacilityService {
         }
 
         String trimmedName = floorName.trim();
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                Floor createdFloor = floorRepository.save(connection, floorNumber, trimmedName);
-                auditLogRepository.log(
-                        connection,
-                        actorUsername,
-                        "ADD_FLOOR",
-                        "FLOOR-" + floorNumber,
-                        "Added floor: " + trimmedName
-                );
-                connection.commit();
-                return createdFloor;
-            } catch (RuntimeException runtimeException) {
-                connection.rollback();
-                throw runtimeException;
-            } finally {
-                connection.setAutoCommit(true);
-            }
-        } catch (SQLException sqlException) {
-            throw new DatabaseException("Transaction failed while adding floor", sqlException);
-        }
+        return transactionRunner.inTransaction(connection -> {
+            Floor createdFloor = floorRepository.save(connection, floorNumber, trimmedName);
+            auditLogRepository.log(
+                    connection,
+                    actorUsername,
+                    "ADD_FLOOR",
+                    "FLOOR-" + floorNumber,
+                    "Added floor: " + trimmedName
+            );
+            return createdFloor;
+        });
     }
 
     public ParkingSpot addSpot(
@@ -124,32 +113,21 @@ public class FacilityService {
             throw new SpotOperationException("Spot code '" + spotCode + "' already exists.");
         }
 
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                ParkingSpot savedSpot = spotRepository.save(
-                        connection,
-                        floor.getId(),
-                        floor.getFloorNumber(),
-                        spotCode,
-                        spotType,
-                        chargerKw
-                );
-                String details = spotType == SpotType.EV_CHARGING
-                        ? String.format("Type=%s, Charger=%.1f kW, Floor=%d", spotType, chargerKw, floorNumber)
-                        : String.format("Type=%s, Floor=%d", spotType, floorNumber);
-                auditLogRepository.log(connection, actorUsername, "ADD_SPOT", spotCode, details);
-                connection.commit();
-                return savedSpot;
-            } catch (RuntimeException runtimeException) {
-                connection.rollback();
-                throw runtimeException;
-            } finally {
-                connection.setAutoCommit(true);
-            }
-        } catch (SQLException sqlException) {
-            throw new DatabaseException("Transaction failed while adding spot", sqlException);
-        }
+        return transactionRunner.inTransaction(connection -> {
+            ParkingSpot savedSpot = spotRepository.save(
+                    connection,
+                    floor.getId(),
+                    floor.getFloorNumber(),
+                    spotCode,
+                    spotType,
+                    chargerKw
+            );
+            String details = spotType == SpotType.EV_CHARGING
+                    ? String.format("Type=%s, Charger=%.1f kW, Floor=%d", spotType, chargerKw, floorNumber)
+                    : String.format("Type=%s, Floor=%d", spotType, floorNumber);
+            auditLogRepository.log(connection, actorUsername, "ADD_SPOT", spotCode, details);
+            return savedSpot;
+        });
     }
 
     public SpotStatus toggleMaintenance(String actorUsername, String rawSpotCode)
@@ -159,41 +137,30 @@ public class FacilityService {
         }
         String spotCode = rawSpotCode.trim().toUpperCase();
 
-        try (Connection connection = DatabaseConnection.getConnection()) {
-            connection.setAutoCommit(false);
-            try {
-                ParkingSpot spot = spotRepository.findBySpotCodeForUpdate(connection, spotCode)
-                        .orElseThrow(() -> new SpotOperationException("Spot '" + spotCode + "' not found."));
+        return transactionRunner.inTransaction(connection -> {
+            ParkingSpot spot = spotRepository.findBySpotCodeForUpdate(connection, spotCode)
+                    .orElseThrow(() -> new SpotOperationException("Spot '" + spotCode + "' not found."));
 
-                if (spot.getStatus() == SpotStatus.OCCUPIED) {
-                    throw new SpotOperationException(
-                            "Cannot change maintenance status while spot '" + spotCode + "' is OCCUPIED."
-                    );
-                }
-
-                SpotStatus nextStatus = spot.getStatus() == SpotStatus.MAINTENANCE
-                        ? SpotStatus.AVAILABLE
-                        : SpotStatus.MAINTENANCE;
-
-                spotRepository.updateStatus(connection, spot.getId(), nextStatus);
-                auditLogRepository.log(
-                        connection,
-                        actorUsername,
-                        "MAINT_TOGGLE",
-                        spotCode,
-                        spot.getStatus() + " -> " + nextStatus
+            if (spot.getStatus() == SpotStatus.OCCUPIED) {
+                throw new SpotOperationException(
+                        "Cannot change maintenance status while spot '" + spotCode + "' is OCCUPIED."
                 );
-                connection.commit();
-                return nextStatus;
-            } catch (SpotOperationException | RuntimeException exception) {
-                connection.rollback();
-                throw exception;
-            } finally {
-                connection.setAutoCommit(true);
             }
-        } catch (SQLException sqlException) {
-            throw new DatabaseException("Transaction failed while toggling maintenance", sqlException);
-        }
+
+            SpotStatus nextStatus = spot.getStatus() == SpotStatus.MAINTENANCE
+                    ? SpotStatus.AVAILABLE
+                    : SpotStatus.MAINTENANCE;
+
+            spotRepository.updateStatus(connection, spot.getId(), nextStatus);
+            auditLogRepository.log(
+                    connection,
+                    actorUsername,
+                    "MAINT_TOGGLE",
+                    spotCode,
+                    spot.getStatus() + " -> " + nextStatus
+            );
+            return nextStatus;
+        });
     }
 
     public List<String> getRecentAuditLogs(int limit) {

@@ -107,6 +107,20 @@ CREATE TABLE IF NOT EXISTS parking_tickets (
     INDEX idx_tickets_status_entry (status, entry_time)
 );
 
+CREATE TABLE IF NOT EXISTS ticket_spot_segments (
+    id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+    ticket_id  BIGINT   NOT NULL,
+    spot_id    BIGINT   NOT NULL,
+    rate_type  ENUM('BIKE', 'COMPACT', 'LARGE', 'EV_BAY') NOT NULL,
+    start_time DATETIME NOT NULL,
+    end_time   DATETIME NULL,
+    CONSTRAINT fk_segment_ticket FOREIGN KEY (ticket_id) REFERENCES parking_tickets(id)
+        ON UPDATE CASCADE ON DELETE RESTRICT,
+    CONSTRAINT fk_segment_spot FOREIGN KEY (spot_id) REFERENCES parking_spots(id)
+        ON UPDATE RESTRICT ON DELETE RESTRICT,
+    INDEX idx_segments_ticket_start (ticket_id, start_time)
+);
+
 CREATE TABLE IF NOT EXISTS ev_charging_sessions (
     id                  BIGINT AUTO_INCREMENT PRIMARY KEY,
     ticket_id           BIGINT        NOT NULL,

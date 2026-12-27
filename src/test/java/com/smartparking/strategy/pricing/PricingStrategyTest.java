@@ -28,7 +28,7 @@ class PricingStrategyTest {
     void shortWeekdayStayShouldChargeBaseFirst2Hours() {
         LocalDateTime entryTime = LocalDateTime.of(2026, 12, 17, 10, 0);
         LocalDateTime exitTime = LocalDateTime.of(2026, 12, 17, 10, 15);
-        PricingStrategy pricingStrategy = PricingStrategyFactory.resolve(entryTime, true);
+        PricingStrategy pricingStrategy = PricingStrategyFactory.resolve(entryTime, exitTime, true);
 
         assertFalse(pricingStrategy.isWeekendFlat());
         assertEquals(1L, PricingStrategy.calculateBillableHours(15));
@@ -42,7 +42,7 @@ class PricingStrategyTest {
     void stayOver2HoursShouldRoundUpHoursAndApplySurge() {
         LocalDateTime entryTime = LocalDateTime.of(2026, 12, 17, 10, 0);
         LocalDateTime exitTime = LocalDateTime.of(2026, 12, 17, 12, 18);
-        PricingStrategy pricingStrategy = PricingStrategyFactory.resolve(entryTime, true);
+        PricingStrategy pricingStrategy = PricingStrategyFactory.resolve(entryTime, exitTime, true);
 
         assertEquals(
                 new BigDecimal("60.00"),
@@ -60,7 +60,7 @@ class PricingStrategyTest {
     void monthlyPassShouldWaiveParkingFee() {
         LocalDateTime entryTime = LocalDateTime.of(2026, 12, 17, 10, 0);
         LocalDateTime exitTime = LocalDateTime.of(2026, 12, 17, 16, 0);
-        PricingStrategy pricingStrategy = PricingStrategyFactory.resolve(entryTime, true);
+        PricingStrategy pricingStrategy = PricingStrategyFactory.resolve(entryTime, exitTime, true);
 
         assertEquals(
                 new BigDecimal("0.00"),
@@ -75,7 +75,9 @@ class PricingStrategyTest {
         LocalDateTime saturdayEntryTime = LocalDateTime.of(2026, 12, 19, 9, 0);
         LocalDateTime saturdayExitTime = LocalDateTime.of(2026, 12, 19, 17, 30);
 
-        PricingStrategy weekendStrategy = PricingStrategyFactory.resolve(saturdayEntryTime, true);
+        PricingStrategy weekendStrategy = PricingStrategyFactory.resolve(
+                saturdayEntryTime, saturdayExitTime, true
+        );
         assertTrue(weekendStrategy.isWeekendFlat());
         assertEquals(
                 new BigDecimal("120.00"),
@@ -84,7 +86,9 @@ class PricingStrategyTest {
                 )
         );
 
-        PricingStrategy disabledWeekendStrategy = PricingStrategyFactory.resolve(saturdayEntryTime, false);
+        PricingStrategy disabledWeekendStrategy = PricingStrategyFactory.resolve(
+                saturdayEntryTime, saturdayExitTime, false
+        );
         assertFalse(disabledWeekendStrategy.isWeekendFlat());
         assertEquals(
                 new BigDecimal("180.00"),
@@ -92,5 +96,50 @@ class PricingStrategyTest {
                         compactTariff, saturdayEntryTime, saturdayExitTime, BigDecimal.ONE, false
                 )
         );
+    }
+
+    @Test
+    void saturdayEntrySundayExitShouldUseWeekendFlatRate() {
+        LocalDateTime saturdayEntryTime = LocalDateTime.of(2026, 12, 19, 22, 0);
+        LocalDateTime sundayExitTime = LocalDateTime.of(2026, 12, 20, 10, 0);
+
+        PricingStrategy pricingStrategy = PricingStrategyFactory.resolve(
+                saturdayEntryTime, sundayExitTime, true
+        );
+        assertTrue(pricingStrategy.isWeekendFlat());
+        assertEquals(
+                new BigDecimal("120.00"),
+                pricingStrategy.calculateParkingFee(
+                        compactTariff, saturdayEntryTime, sundayExitTime, BigDecimal.ONE, false
+                )
+        );
+    }
+
+    @Test
+    void sundayEntryWednesdayExitShouldUseHourlyRate() {
+        LocalDateTime sundayEntryTime = LocalDateTime.of(2026, 12, 20, 23, 50);
+        LocalDateTime wednesdayExitTime = LocalDateTime.of(2026, 12, 23, 0, 50);
+
+        PricingStrategy pricingStrategy = PricingStrategyFactory.resolve(
+                sundayEntryTime, wednesdayExitTime, true
+        );
+        assertFalse(pricingStrategy.isWeekendFlat());
+        assertEquals(
+                new BigDecimal("980.00"),
+                pricingStrategy.calculateParkingFee(
+                        compactTariff, sundayEntryTime, wednesdayExitTime, BigDecimal.ONE, false
+                )
+        );
+    }
+
+    @Test
+    void nextWeekendExitShouldNotUseWeekendFlatRate() {
+        LocalDateTime saturdayEntryTime = LocalDateTime.of(2026, 12, 19, 10, 0);
+        LocalDateTime nextSaturdayExitTime = LocalDateTime.of(2026, 12, 26, 10, 0);
+
+        PricingStrategy pricingStrategy = PricingStrategyFactory.resolve(
+                saturdayEntryTime, nextSaturdayExitTime, true
+        );
+        assertFalse(pricingStrategy.isWeekendFlat());
     }
 }

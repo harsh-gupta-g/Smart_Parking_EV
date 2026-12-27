@@ -38,6 +38,23 @@ public class NearestSpotAllocationStrategy implements SpotAllocationStrategy {
     }
 
     @Override
+    public Optional<ParkingSpot> findBestStandardStagingSpot(List<ParkingSpot> availableSpots) {
+        if (availableSpots == null) {
+            return Optional.empty();
+        }
+        return findFirstByType(availableSpots, SpotType.COMPACT)
+                .or(() -> findFirstByType(availableSpots, SpotType.LARGE));
+    }
+
+    @Override
+    public Optional<ParkingSpot> findBestAvailableEvSpot(List<ParkingSpot> availableSpots) {
+        if (availableSpots == null) {
+            return Optional.empty();
+        }
+        return findFirstByType(availableSpots, SpotType.EV_CHARGING);
+    }
+
+    @Override
     public RateType resolveBilledRateType(Vehicle vehicle, ParkingSpot assignedSpot, boolean explicitUpgrade) {
         if (vehicle.getType() == VehicleType.EV_CAR
                 && vehicle.requiresCharging()
@@ -48,6 +65,13 @@ public class NearestSpotAllocationStrategy implements SpotAllocationStrategy {
             return assignedSpot.getDefaultRateType();
         }
         return vehicle.getType().getBaseRateType();
+    }
+
+    private Optional<ParkingSpot> findFirstByType(List<ParkingSpot> availableSpots, SpotType spotType) {
+        return availableSpots.stream()
+                .filter(parkingSpot -> parkingSpot.getStatus() == SpotStatus.AVAILABLE)
+                .filter(parkingSpot -> parkingSpot.getSpotType() == spotType)
+                .min(SPOT_ALLOCATION_ORDER);
     }
 
     private List<SpotType> getPriorityOrder(Vehicle vehicle) {
