@@ -1,0 +1,3 @@
+db.url=jdbc:mysql://localhost:3306/smart_parking_ev?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata
+db.username=root
+db.password=your_mysql_password_here
