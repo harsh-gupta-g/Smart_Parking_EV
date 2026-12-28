@@ -106,6 +106,7 @@ public class Main {
                 spotRepository,
                 chargingSessionRepository,
                 ticketSegmentRepository,
+                tariffRepository,
                 auditLogRepository,
                 chargingService,
                 allocationStrategy,

@@ -13,6 +13,8 @@ public interface MonthlyPassRepository {
 
     List<MonthlyPass> findAllOrdered();
 
+    List<MonthlyPass> findActiveByPlateForUpdate(Connection connection, String licensePlate);
+
     MonthlyPass upsertPass(
             Connection connection,
             String licensePlate,

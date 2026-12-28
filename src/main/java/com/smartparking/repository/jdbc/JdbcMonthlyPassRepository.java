@@ -28,6 +28,15 @@ public class JdbcMonthlyPassRepository implements MonthlyPassRepository {
               AND is_active = TRUE
               AND valid_from <= ?
               AND valid_until >= ?
+            ORDER BY valid_until DESC, id DESC
+            LIMIT 1
+            """;
+
+    private static final String FIND_ACTIVE_FOR_PLATE_FOR_UPDATE_SQL = BASE_SELECT_SQL + """
+            WHERE license_plate = ?
+              AND is_active = TRUE
+            ORDER BY valid_from ASC, id ASC
+            FOR UPDATE
             """;
 
     private static final String FIND_ALL_SQL =
@@ -39,8 +48,6 @@ public class JdbcMonthlyPassRepository implements MonthlyPassRepository {
             ON DUPLICATE KEY UPDATE
                 id = LAST_INSERT_ID(id),
                 holder_name = VALUES(holder_name),
-                valid_from = VALUES(valid_from),
-                valid_until = VALUES(valid_until),
                 is_active = TRUE
             """;
 
@@ -78,6 +85,23 @@ public class JdbcMonthlyPassRepository implements MonthlyPassRepository {
             return monthlyPasses;
         } catch (SQLException sqlException) {
             throw new DatabaseException("Failed to list monthly passes", sqlException);
+        }
+    }
+
+    @Override
+    public List<MonthlyPass> findActiveByPlateForUpdate(Connection connection, String licensePlate) {
+        List<MonthlyPass> passes = new ArrayList<>();
+        try (PreparedStatement preparedStatement =
+                     connection.prepareStatement(FIND_ACTIVE_FOR_PLATE_FOR_UPDATE_SQL)) {
+            preparedStatement.setString(1, licensePlate);
+            try (ResultSet resultSet = preparedStatement.executeQuery()) {
+                while (resultSet.next()) {
+                    passes.add(mapRow(resultSet));
+                }
+                return passes;
+            }
+        } catch (SQLException sqlException) {
+            throw new DatabaseException("Failed to lock monthly passes for " + licensePlate, sqlException);
         }
     }
 

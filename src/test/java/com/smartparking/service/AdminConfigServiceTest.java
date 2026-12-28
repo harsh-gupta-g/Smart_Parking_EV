@@ -32,7 +32,8 @@ class AdminConfigServiceTest {
 
     private Map<RateType, TariffConfig> tariffsByRate;
     private Map<String, String> settings;
-    private Map<String, MonthlyPass> passesByPlate;
+    private List<MonthlyPass> passes;
+    private MonthlyPassRepository monthlyPassRepository;
     private List<String> auditEntries;
     private AdminConfigService adminConfigService;
 
@@ -40,11 +41,11 @@ class AdminConfigServiceTest {
     void setUp() {
         tariffsByRate = new EnumMap<>(RateType.class);
         settings = new LinkedHashMap<>();
-        passesByPlate = new LinkedHashMap<>();
+        passes = new ArrayList<>();
         auditEntries = new ArrayList<>();
 
         TariffRepository tariffRepository = new LocalTariffRepository();
-        MonthlyPassRepository monthlyPassRepository = new LocalPassRepository();
+        monthlyPassRepository = new LocalPassRepository();
         AuditLogRepository auditLogRepository = new LocalAuditRepository();
         TransactionRunner transactionRunner = new DirectTransactionRunner();
 
@@ -124,11 +125,37 @@ class AdminConfigServiceTest {
         assertTrue(savedPass.isActive());
 
         adminConfigService.deactivatePass("admin", "KA01AB1234");
-        assertFalse(passesByPlate.get("KA01AB1234").isActive());
+        assertFalse(passes.get(0).isActive());
 
         assertThrows(
                 SpotOperationException.class,
                 () -> adminConfigService.deactivatePass("admin", "KA01AB1234")
+        );
+    }
+
+    @Test
+    void earlyRenewalShouldPreserveCurrentActivePeriodAndAddNextPeriod() throws ValidationException {
+        LocalDate decemberStart = LocalDate.of(2026, 12, 1);
+        LocalDate decemberEnd = LocalDate.of(2026, 12, 31);
+        LocalDate januaryStart = LocalDate.of(2027, 1, 1);
+        LocalDate januaryEnd = LocalDate.of(2027, 1, 31);
+
+        adminConfigService.registerOrRenewPass("admin", "KA01RN9999", "Alice", decemberStart, decemberEnd);
+        adminConfigService.registerOrRenewPass("admin", "KA01RN9999", "Alice", januaryStart, januaryEnd);
+
+        assertEquals(2, passes.size());
+        assertTrue(monthlyPassRepository.findActiveByPlate("KA01RN9999", LocalDate.of(2026, 12, 21)).isPresent());
+        assertTrue(monthlyPassRepository.findActiveByPlate("KA01RN9999", LocalDate.of(2027, 1, 15)).isPresent());
+
+        assertThrows(
+                ValidationException.class,
+                () -> adminConfigService.registerOrRenewPass(
+                        "admin",
+                        "KA01RN9999",
+                        "Alice",
+                        LocalDate.of(2026, 12, 15),
+                        LocalDate.of(2027, 1, 10)
+                )
         );
     }
 
@@ -179,42 +206,64 @@ class AdminConfigServiceTest {
 
     private final class LocalPassRepository implements MonthlyPassRepository {
 
+        private long sequence = 1L;
+
         @Override
         public Optional<MonthlyPass> findActiveByPlate(String licensePlate, LocalDate targetDate) {
-            MonthlyPass pass = passesByPlate.get(licensePlate);
-            if (pass != null && pass.isValidOn(targetDate)) {
-                return Optional.of(pass);
-            }
-            return Optional.empty();
+            return passes.stream()
+                    .filter(pass -> pass.getLicensePlate().equals(licensePlate) && pass.isValidOn(targetDate))
+                    .findFirst();
         }
 
         @Override
         public List<MonthlyPass> findAllOrdered() {
-            return new ArrayList<>(passesByPlate.values());
+            return new ArrayList<>(passes);
+        }
+
+        @Override
+        public List<MonthlyPass> findActiveByPlateForUpdate(Connection connection, String licensePlate) {
+            return passes.stream()
+                    .filter(pass -> pass.getLicensePlate().equals(licensePlate) && pass.isActive())
+                    .toList();
         }
 
         @Override
         public MonthlyPass upsertPass(
                 Connection connection, String licensePlate, String holderName, LocalDate validFrom, LocalDate validUntil
         ) {
-            MonthlyPass pass = new MonthlyPass(
-                    passesByPlate.size() + 1L, licensePlate, holderName, validFrom, validUntil, true
+            for (int index = 0; index < passes.size(); index++) {
+                MonthlyPass existingPass = passes.get(index);
+                if (existingPass.getLicensePlate().equals(licensePlate)
+                        && existingPass.getValidFrom().equals(validFrom)
+                        && existingPass.getValidUntil().equals(validUntil)) {
+                    MonthlyPass updatedPass = new MonthlyPass(
+                            existingPass.getId(), licensePlate, holderName, validFrom, validUntil, true
+                    );
+                    passes.set(index, updatedPass);
+                    return updatedPass;
+                }
+            }
+            MonthlyPass newPass = new MonthlyPass(
+                    sequence++, licensePlate, holderName, validFrom, validUntil, true
             );
-            passesByPlate.put(licensePlate, pass);
-            return pass;
+            passes.add(newPass);
+            return newPass;
         }
 
         @Override
         public boolean deactivateByPlate(Connection connection, String licensePlate) {
-            MonthlyPass existingPass = passesByPlate.get(licensePlate);
-            if (existingPass == null || !existingPass.isActive()) {
-                return false;
+            boolean deactivatedAny = false;
+            for (int index = 0; index < passes.size(); index++) {
+                MonthlyPass existingPass = passes.get(index);
+                if (existingPass.getLicensePlate().equals(licensePlate) && existingPass.isActive()) {
+                    passes.set(index, new MonthlyPass(
+                            existingPass.getId(), existingPass.getLicensePlate(), existingPass.getHolderName(),
+                            existingPass.getValidFrom(), existingPass.getValidUntil(), false
+                    ));
+                    deactivatedAny = true;
+                }
             }
-            passesByPlate.put(licensePlate, new MonthlyPass(
-                    existingPass.getId(), existingPass.getLicensePlate(), existingPass.getHolderName(),
-                    existingPass.getValidFrom(), existingPass.getValidUntil(), false
-            ));
-            return true;
+            return deactivatedAny;
         }
     }
 

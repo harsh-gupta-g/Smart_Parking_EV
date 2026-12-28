@@ -83,6 +83,7 @@ class EvWaitlistServiceTest {
                 spotRepository,
                 sessionRepository,
                 segmentRepository,
+                tariffRepository,
                 auditLogRepository,
                 chargingService,
                 new NearestSpotAllocationStrategy(),
@@ -400,10 +401,18 @@ class EvWaitlistServiceTest {
 
         @Override
         public TicketSpotSegment openSegment(
-                Connection connection, long ticketId, long spotId, RateType rateType, LocalDateTime startTime
+                Connection connection, long ticketId, long spotId, TariffConfig tariffSnapshot, LocalDateTime startTime
         ) {
             TicketSpotSegment segment = new TicketSpotSegment(
-                    sequence++, ticketId, spotId, rateType, startTime, null
+                    sequence++,
+                    ticketId,
+                    spotId,
+                    tariffSnapshot.getRateType(),
+                    tariffSnapshot.getBaseFirst2Hrs(),
+                    tariffSnapshot.getExtraPerHour(),
+                    tariffSnapshot.getWeekendFlatRate(),
+                    startTime,
+                    null
             );
             segments.add(segment);
             return segment;
@@ -415,8 +424,15 @@ class EvWaitlistServiceTest {
                 TicketSpotSegment segment = segments.get(index);
                 if (segment.ticketId() == ticketId && segment.endTime() == null) {
                     segments.set(index, new TicketSpotSegment(
-                            segment.id(), segment.ticketId(), segment.spotId(),
-                            segment.rateType(), segment.startTime(), endTime
+                            segment.id(),
+                            segment.ticketId(),
+                            segment.spotId(),
+                            segment.rateType(),
+                            segment.baseFirst2Hrs(),
+                            segment.extraPerHour(),
+                            segment.weekendFlatRate(),
+                            segment.startTime(),
+                            endTime
                     ));
                 }
             }
@@ -427,8 +443,15 @@ class EvWaitlistServiceTest {
 
         @Override
         public Optional<TariffConfig> findByRateType(RateType rateType) {
+            if (rateType == RateType.COMPACT) {
+                return Optional.of(new TariffConfig(
+                        1L, RateType.COMPACT,
+                        new BigDecimal("40.00"), new BigDecimal("20.00"), new BigDecimal("120.00"),
+                        BigDecimal.ZERO, 15, BigDecimal.ZERO
+                ));
+            }
             return Optional.of(new TariffConfig(
-                    4L, RateType.EV_BAY,
+                    4L, rateType,
                     new BigDecimal("50.00"), new BigDecimal("25.00"), new BigDecimal("150.00"),
                     new BigDecimal("12.00"), 15, new BigDecimal("2.00")
             ));

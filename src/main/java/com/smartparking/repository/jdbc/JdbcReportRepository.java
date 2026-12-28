@@ -12,10 +12,10 @@ import com.smartparking.repository.ReportRepository;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Connection;
-import java.sql.Date;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -33,13 +33,13 @@ public class JdbcReportRepository implements ReportRepository {
                    COALESCE(SUM(payment.total_amount), 0.00) AS grand_total
             FROM payments payment
             JOIN parking_tickets ticket ON payment.ticket_id = ticket.id
-            WHERE DATE(payment.paid_at) = ?
+            WHERE payment.paid_at >= ? AND payment.paid_at < ?
             """;
 
     private static final String DAILY_REVENUE_BY_METHOD_SQL = """
             SELECT payment_method, COALESCE(SUM(total_amount), 0.00) AS method_total
             FROM payments
-            WHERE DATE(paid_at) = ?
+            WHERE paid_at >= ? AND paid_at < ?
             GROUP BY payment_method
             """;
 
@@ -51,13 +51,13 @@ public class JdbcReportRepository implements ReportRepository {
                    COALESCE(SUM(idle_minutes_billed), 0) AS idle_minutes,
                    COALESCE(SUM(idle_fee), 0.00) AS idle_revenue
             FROM ev_charging_sessions
-            WHERE DATE(start_time) = ?
+            WHERE start_time >= ? AND start_time < ?
             """;
 
     private static final String WAITLIST_PROMOTIONS_SQL = """
             SELECT COUNT(*) AS promoted_count
             FROM ev_waitlist
-            WHERE status = 'PROMOTED' AND DATE(promoted_at) = ?
+            WHERE status = 'PROMOTED' AND promoted_at >= ? AND promoted_at < ?
             """;
 
     private static final String SPOT_UTILIZATION_SQL = """
@@ -73,7 +73,8 @@ public class JdbcReportRepository implements ReportRepository {
 
     @Override
     public DailyRevenueReport getDailyRevenue(LocalDate reportDate) {
-        Date sqlDate = Date.valueOf(reportDate);
+        Timestamp startTimestamp = Timestamp.valueOf(reportDate.atStartOfDay());
+        Timestamp endTimestamp = Timestamp.valueOf(reportDate.plusDays(1).atStartOfDay());
         Map<PaymentMethod, BigDecimal> totalsByMethod = new EnumMap<>(PaymentMethod.class);
         for (PaymentMethod paymentMethod : PaymentMethod.values()) {
             totalsByMethod.put(paymentMethod, BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
@@ -88,7 +89,8 @@ public class JdbcReportRepository implements ReportRepository {
             BigDecimal grandTotal = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
 
             try (PreparedStatement preparedStatement = connection.prepareStatement(DAILY_REVENUE_TOTALS_SQL)) {
-                preparedStatement.setDate(1, sqlDate);
+                preparedStatement.setTimestamp(1, startTimestamp);
+                preparedStatement.setTimestamp(2, endTimestamp);
                 try (ResultSet resultSet = preparedStatement.executeQuery()) {
                     if (resultSet.next()) {
                         totalCheckOuts = resultSet.getInt("total_checkouts");
@@ -102,7 +104,8 @@ public class JdbcReportRepository implements ReportRepository {
             }
 
             try (PreparedStatement preparedStatement = connection.prepareStatement(DAILY_REVENUE_BY_METHOD_SQL)) {
-                preparedStatement.setDate(1, sqlDate);
+                preparedStatement.setTimestamp(1, startTimestamp);
+                preparedStatement.setTimestamp(2, endTimestamp);
                 try (ResultSet resultSet = preparedStatement.executeQuery()) {
                     while (resultSet.next()) {
                         PaymentMethod paymentMethod = PaymentMethod.valueOf(resultSet.getString("payment_method"));
@@ -131,7 +134,8 @@ public class JdbcReportRepository implements ReportRepository {
 
     @Override
     public EvUsageReport getEvUsageReport(LocalDate reportDate) {
-        Date sqlDate = Date.valueOf(reportDate);
+        Timestamp startTimestamp = Timestamp.valueOf(reportDate.atStartOfDay());
+        Timestamp endTimestamp = Timestamp.valueOf(reportDate.plusDays(1).atStartOfDay());
         try (Connection connection = DatabaseConnection.getConnection()) {
             int totalSessions = 0;
             int activeChargingNow = 0;
@@ -142,7 +146,8 @@ public class JdbcReportRepository implements ReportRepository {
             int totalWaitlistPromotions = 0;
 
             try (PreparedStatement preparedStatement = connection.prepareStatement(EV_USAGE_SQL)) {
-                preparedStatement.setDate(1, sqlDate);
+                preparedStatement.setTimestamp(1, startTimestamp);
+                preparedStatement.setTimestamp(2, endTimestamp);
                 try (ResultSet resultSet = preparedStatement.executeQuery()) {
                     if (resultSet.next()) {
                         totalSessions = resultSet.getInt("total_sessions");
@@ -156,7 +161,8 @@ public class JdbcReportRepository implements ReportRepository {
             }
 
             try (PreparedStatement preparedStatement = connection.prepareStatement(WAITLIST_PROMOTIONS_SQL)) {
-                preparedStatement.setDate(1, sqlDate);
+                preparedStatement.setTimestamp(1, startTimestamp);
+                preparedStatement.setTimestamp(2, endTimestamp);
                 try (ResultSet resultSet = preparedStatement.executeQuery()) {
                     if (resultSet.next()) {
                         totalWaitlistPromotions = resultSet.getInt("promoted_count");

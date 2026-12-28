@@ -160,6 +160,24 @@ public class AdminConfigService {
 
         String trimmedHolderName = holderName.trim();
         return transactionRunner.inTransaction(connection -> {
+            List<MonthlyPass> existingActivePasses =
+                    monthlyPassRepository.findActiveByPlateForUpdate(connection, normalizedPlate);
+            for (MonthlyPass existingPass : existingActivePasses) {
+                boolean sameExactPeriod = existingPass.getValidFrom().equals(validFrom)
+                        && existingPass.getValidUntil().equals(validUntil);
+                boolean overlapsExistingPeriod = !validUntil.isBefore(existingPass.getValidFrom())
+                        && !validFrom.isAfter(existingPass.getValidUntil());
+                if (!sameExactPeriod && overlapsExistingPeriod) {
+                    throw new ValidationException(String.format(
+                            "Plate %s already has an active overlapping pass (%s to %s). "
+                                    + "Use non-overlapping dates or deactivate the existing pass first.",
+                            normalizedPlate,
+                            existingPass.getValidFrom(),
+                            existingPass.getValidUntil()
+                    ));
+                }
+            }
+
             MonthlyPass savedPass = monthlyPassRepository.upsertPass(
                     connection, normalizedPlate, trimmedHolderName, validFrom, validUntil
             );

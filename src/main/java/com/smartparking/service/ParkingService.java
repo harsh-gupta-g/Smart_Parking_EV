@@ -202,8 +202,9 @@ public class ParkingService {
             );
 
             ParkingTicket savedTicket = ticketRepository.save(connection, ticketDraft);
+            TariffConfig segmentTariffSnapshot = requireTariff(billedRateType);
             ticketSegmentRepository.openSegment(
-                    connection, savedTicket.getId(), lockedSpot.getId(), billedRateType, entryTime
+                    connection, savedTicket.getId(), lockedSpot.getId(), segmentTariffSnapshot, entryTime
             );
 
             ChargingSession startedEvSession = null;
@@ -515,7 +516,7 @@ public class ParkingService {
         if (weekendFlatApplied) {
             BigDecimal highestFlatFee = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
             for (TicketSpotSegment segment : effectiveSegments) {
-                TariffConfig segmentTariff = requireTariff(segment.rateType());
+                TariffConfig segmentTariff = resolveSegmentTariff(segment);
                 BigDecimal flatFee = weekendFlatPricingStrategy.calculateParkingFee(
                         segmentTariff,
                         ticket.getEntryTime(),
@@ -541,20 +542,73 @@ public class ParkingService {
                 ? List.of(effectiveSegments.get(effectiveSegments.size() - 1))
                 : positiveDurationSegments;
 
-        BigDecimal totalParkingFee = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
-        for (TicketSpotSegment segment : billableSegments) {
-            LocalDateTime segmentEnd = segment.endTime() != null ? segment.endTime() : exitTime;
-            TariffConfig segmentTariff = requireTariff(segment.rateType());
-            BigDecimal segmentFee = hourlyPricingStrategy.calculateParkingFee(
-                    segmentTariff,
-                    segment.startTime(),
-                    segmentEnd,
+        if (billableSegments.size() == 1) {
+            TariffConfig singleTariff = resolveSegmentTariff(billableSegments.get(0));
+            return hourlyPricingStrategy.calculateParkingFee(
+                    singleTariff,
+                    ticket.getEntryTime(),
+                    exitTime,
                     ticket.getSurgeMultiplier(),
                     false
             );
-            totalParkingFee = totalParkingFee.add(segmentFee);
         }
-        return totalParkingFee.setScale(2, RoundingMode.HALF_UP);
+
+        long totalDurationMinutes = PricingStrategy.calculateDurationMinutes(ticket.getEntryTime(), exitTime);
+        long totalBillableHours = PricingStrategy.calculateBillableHours(totalDurationMinutes);
+
+        TicketSpotSegment firstSegment = billableSegments.get(0);
+        BigDecimal totalParkingFee = resolveSegmentTariff(firstSegment).getBaseFirst2Hrs();
+
+        for (long hourIndex = 2; hourIndex < totalBillableHours; hourIndex++) {
+            LocalDateTime bucketStart = ticket.getEntryTime().plusHours(hourIndex);
+            LocalDateTime bucketEnd = bucketStart.plusHours(1);
+            TicketSpotSegment matchedSegment = resolveSegmentForHourBucket(
+                    billableSegments, bucketStart, bucketEnd, exitTime
+            );
+            totalParkingFee = totalParkingFee.add(resolveSegmentTariff(matchedSegment).getExtraPerHour());
+        }
+
+        return totalParkingFee.multiply(ticket.getSurgeMultiplier()).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private TariffConfig resolveSegmentTariff(TicketSpotSegment segment) {
+        if (segment.baseFirst2Hrs() != null
+                && segment.extraPerHour() != null
+                && segment.weekendFlatRate() != null) {
+            return new TariffConfig(
+                    0L,
+                    segment.rateType(),
+                    segment.baseFirst2Hrs(),
+                    segment.extraPerHour(),
+                    segment.weekendFlatRate(),
+                    BigDecimal.ZERO,
+                    0,
+                    BigDecimal.ZERO
+            );
+        }
+        return requireTariff(segment.rateType());
+    }
+
+    private TicketSpotSegment resolveSegmentForHourBucket(
+            List<TicketSpotSegment> segments,
+            LocalDateTime bucketStart,
+            LocalDateTime bucketEnd,
+            LocalDateTime exitTime
+    ) {
+        TicketSpotSegment bestSegment = segments.get(segments.size() - 1);
+        long longestOverlapSeconds = -1L;
+
+        for (TicketSpotSegment segment : segments) {
+            LocalDateTime segmentEnd = segment.endTime() != null ? segment.endTime() : exitTime;
+            LocalDateTime overlapStart = segment.startTime().isAfter(bucketStart) ? segment.startTime() : bucketStart;
+            LocalDateTime overlapEnd = segmentEnd.isBefore(bucketEnd) ? segmentEnd : bucketEnd;
+            long overlapSeconds = Math.max(0L, Duration.between(overlapStart, overlapEnd).toSeconds());
+            if (overlapSeconds > longestOverlapSeconds) {
+                longestOverlapSeconds = overlapSeconds;
+                bestSegment = segment;
+            }
+        }
+        return bestSegment;
     }
 
     private TariffConfig requireTariff(RateType rateType) {
