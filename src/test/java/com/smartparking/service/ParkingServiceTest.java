@@ -2,33 +2,43 @@ package com.smartparking.service;
 
 import com.smartparking.config.TransactionRunner;
 import com.smartparking.exception.DatabaseException;
+import com.smartparking.exception.EvBaysBusyException;
 import com.smartparking.exception.SpotOperationException;
 import com.smartparking.exception.ValidationException;
 import com.smartparking.model.BillBreakdown;
+import com.smartparking.model.ChargingSession;
 import com.smartparking.model.CheckInResult;
 import com.smartparking.model.CheckOutReceipt;
+import com.smartparking.model.EvWaitlistEntry;
 import com.smartparking.model.MonthlyPass;
 import com.smartparking.model.ParkingSpot;
 import com.smartparking.model.ParkingSpotFactory;
 import com.smartparking.model.ParkingTicket;
 import com.smartparking.model.Payment;
 import com.smartparking.model.TariffConfig;
+import com.smartparking.model.TicketSpotSegment;
 import com.smartparking.model.Vehicle;
 import com.smartparking.model.VehicleFactory;
+import com.smartparking.model.enums.ChargingStatus;
 import com.smartparking.model.enums.PaymentMethod;
 import com.smartparking.model.enums.RateType;
 import com.smartparking.model.enums.SpotStatus;
 import com.smartparking.model.enums.SpotType;
 import com.smartparking.model.enums.TicketStatus;
 import com.smartparking.model.enums.VehicleType;
+import com.smartparking.model.enums.WaitlistStatus;
 import com.smartparking.repository.AuditLogRepository;
+import com.smartparking.repository.ChargingSessionRepository;
+import com.smartparking.repository.EvWaitlistRepository;
 import com.smartparking.repository.MonthlyPassRepository;
 import com.smartparking.repository.ParkingSpotRepository;
 import com.smartparking.repository.ParkingTicketRepository;
 import com.smartparking.repository.PaymentRepository;
 import com.smartparking.repository.TariffRepository;
+import com.smartparking.repository.TicketSegmentRepository;
 import com.smartparking.repository.VehicleRepository;
 import com.smartparking.strategy.allocation.NearestSpotAllocationStrategy;
+import com.smartparking.strategy.allocation.SpotAllocationStrategy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -57,20 +67,36 @@ class ParkingServiceTest {
     private InMemoryTariffRepository tariffRepository;
     private InMemoryMonthlyPassRepository monthlyPassRepository;
     private InMemoryPaymentRepository paymentRepository;
+    private InMemoryChargingSessionRepository chargingSessionRepository;
+    private InMemoryEvWaitlistRepository waitlistRepository;
+    private InMemoryTicketSegmentRepository segmentRepository;
     private InMemoryAuditLogRepository auditLogRepository;
+    private ChargingService chargingService;
     private ParkingService parkingService;
 
     @BeforeEach
     void setUp() {
         vehicleRepository = new InMemoryVehicleRepository();
         spotRepository = new InMemoryParkingSpotRepository();
-        ticketRepository = new InMemoryParkingTicketRepository();
+        ticketRepository = new InMemoryParkingTicketRepository(spotRepository);
         tariffRepository = new InMemoryTariffRepository();
         monthlyPassRepository = new InMemoryMonthlyPassRepository();
         paymentRepository = new InMemoryPaymentRepository();
+        chargingSessionRepository = new InMemoryChargingSessionRepository();
+        waitlistRepository = new InMemoryEvWaitlistRepository();
+        segmentRepository = new InMemoryTicketSegmentRepository();
         auditLogRepository = new InMemoryAuditLogRepository();
 
         TransactionRunner transactionRunner = new RollbackAwareTransactionRunner(spotRepository);
+        SpotAllocationStrategy allocationStrategy = new NearestSpotAllocationStrategy();
+        chargingService = new ChargingService(
+                ticketRepository,
+                spotRepository,
+                chargingSessionRepository,
+                tariffRepository,
+                auditLogRepository,
+                transactionRunner
+        );
         parkingService = new ParkingService(
                 vehicleRepository,
                 spotRepository,
@@ -78,38 +104,45 @@ class ParkingServiceTest {
                 tariffRepository,
                 monthlyPassRepository,
                 paymentRepository,
+                chargingSessionRepository,
+                waitlistRepository,
+                segmentRepository,
                 auditLogRepository,
-                new NearestSpotAllocationStrategy(),
+                chargingService,
+                allocationStrategy,
                 transactionRunner
         );
     }
 
     @Test
-    void checkInShouldRejectPlateThatAlreadyHasActiveTicket() throws ValidationException, SpotOperationException {
-        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE);
-        spotRepository.addSpot(2L, 1, "F1-C02", SpotType.COMPACT, SpotStatus.AVAILABLE);
+    void checkInShouldRejectPlateThatAlreadyHasActiveTicket()
+            throws ValidationException, SpotOperationException, EvBaysBusyException {
+        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
+        spotRepository.addSpot(2L, 1, "F1-C02", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
 
-        parkingService.checkIn("op1", 2L, "KA01AB1234", VehicleType.CAR, false);
+        parkingService.checkIn("op1", 2L, "KA01AB1234", VehicleType.CAR, false, false);
 
         SpotOperationException exception = assertThrows(
                 SpotOperationException.class,
-                () -> parkingService.checkIn("op1", 2L, "KA01AB1234", VehicleType.CAR, false)
+                () -> parkingService.checkIn("op1", 2L, "KA01AB1234", VehicleType.CAR, false, false)
         );
         assertTrue(exception.getMessage().contains("ACTIVE"));
     }
 
     @Test
     void checkInShouldRejectMismatchedVehicleTypeWithoutOverwritingStoredType()
-            throws ValidationException, SpotOperationException {
-        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE);
-        spotRepository.addSpot(2L, 1, "F1-L01", SpotType.LARGE, SpotStatus.AVAILABLE);
+            throws ValidationException, SpotOperationException, EvBaysBusyException {
+        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
+        spotRepository.addSpot(2L, 1, "F1-L01", SpotType.LARGE, SpotStatus.AVAILABLE, null);
 
-        CheckInResult firstCheckIn = parkingService.checkIn("op1", 2L, "KA01AB1234", VehicleType.CAR, false);
-        parkingService.checkOut("op1", 2L, firstCheckIn.ticket().getTicketCode(), PaymentMethod.CASH);
+        CheckInResult firstCheckIn = parkingService.checkIn(
+                "op1", 2L, "KA01AB1234", VehicleType.CAR, false, false
+        );
+        parkingService.checkOut("op1", 2L, firstCheckIn.ticket().getTicketCode(), PaymentMethod.CASH, null);
 
         SpotOperationException mismatchException = assertThrows(
                 SpotOperationException.class,
-                () -> parkingService.checkIn("op1", 2L, "KA01AB1234", VehicleType.TRUCK, false)
+                () -> parkingService.checkIn("op1", 2L, "KA01AB1234", VehicleType.TRUCK, false, false)
         );
         assertTrue(mismatchException.getMessage().contains("CAR"));
         assertEquals(VehicleType.CAR, vehicleRepository.vehiclesByPlate.get("KA01AB1234").getType());
@@ -117,42 +150,45 @@ class ParkingServiceTest {
 
     @Test
     void checkInShouldRejectWhenLockedSpotIsNoLongerAvailable() {
-        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE);
+        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
         spotRepository.statusOverrideOnLockId = 1L;
         spotRepository.statusOverrideOnLock = SpotStatus.OCCUPIED;
 
         SpotOperationException exception = assertThrows(
                 SpotOperationException.class,
-                () -> parkingService.checkIn("op1", 2L, "KA01AB9999", VehicleType.CAR, false)
+                () -> parkingService.checkIn("op1", 2L, "KA01AB9999", VehicleType.CAR, false, false)
         );
         assertTrue(exception.getMessage().contains("another gate"));
     }
 
     @Test
-    void checkInShouldApplySurgeOnlyStrictlyAboveThreshold() throws ValidationException, SpotOperationException {
+    void checkInShouldApplySurgeOnlyStrictlyAboveThreshold()
+            throws ValidationException, SpotOperationException, EvBaysBusyException {
         for (long index = 1; index <= 4; index++) {
-            spotRepository.addSpot(index, 1, "F1-C0" + index, SpotType.COMPACT, SpotStatus.OCCUPIED);
+            spotRepository.addSpot(index, 1, "F1-C0" + index, SpotType.COMPACT, SpotStatus.OCCUPIED, null);
         }
-        spotRepository.addSpot(5L, 1, "F1-C05", SpotType.COMPACT, SpotStatus.AVAILABLE);
-        spotRepository.addSpot(6L, 1, "F1-C06", SpotType.COMPACT, SpotStatus.AVAILABLE);
+        spotRepository.addSpot(5L, 1, "F1-C05", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
+        spotRepository.addSpot(6L, 1, "F1-C06", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
 
-        CheckInResult atThresholdResult = parkingService.checkIn("op1", 2L, "KA01AT8000", VehicleType.CAR, false);
+        CheckInResult atThresholdResult = parkingService.checkIn(
+                "op1", 2L, "KA01AT8000", VehicleType.CAR, false, false
+        );
         assertEquals(new BigDecimal("1.00"), atThresholdResult.ticket().getSurgeMultiplier());
 
         CheckInResult aboveThresholdResult = parkingService.checkIn(
-                "op1", 2L, "KA01AB8001", VehicleType.CAR, false
+                "op1", 2L, "KA01AB8001", VehicleType.CAR, false, false
         );
         assertEquals(new BigDecimal("1.25"), aboveThresholdResult.ticket().getSurgeMultiplier());
     }
 
     @Test
     void failureAfterSpotOccupiedShouldRollBackSpotStatus() {
-        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE);
+        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
         ticketRepository.failOnSave = true;
 
         assertThrows(
                 DatabaseException.class,
-                () -> parkingService.checkIn("op1", 2L, "KA01RB1234", VehicleType.CAR, false)
+                () -> parkingService.checkIn("op1", 2L, "KA01RB1234", VehicleType.CAR, false, false)
         );
 
         assertEquals(SpotStatus.AVAILABLE, spotRepository.spotsById.get(1L).getStatus());
@@ -160,26 +196,27 @@ class ParkingServiceTest {
     }
 
     @Test
-    void checkInWithActiveMonthlyPassShouldApplyPassWaiver() throws ValidationException, SpotOperationException {
-        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE);
+    void checkInWithActiveMonthlyPassShouldApplyPassWaiver()
+            throws ValidationException, SpotOperationException, EvBaysBusyException {
+        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
         monthlyPassRepository.passesByPlate.put(
                 "KA01MP1111",
                 new MonthlyPass(1L, "KA01MP1111", "Pass Holder", LocalDate.now().minusDays(2),
                         LocalDate.now().plusDays(10), true)
         );
 
-        CheckInResult result = parkingService.checkIn("op1", 2L, "KA01MP1111", VehicleType.CAR, false);
+        CheckInResult result = parkingService.checkIn("op1", 2L, "KA01MP1111", VehicleType.CAR, false, false);
         assertTrue(result.ticket().isPassApplied());
 
         CheckOutReceipt receipt = parkingService.checkOut(
-                "op1", 2L, result.ticket().getTicketCode(), PaymentMethod.UPI
+                "op1", 2L, result.ticket().getTicketCode(), PaymentMethod.UPI, null
         );
         assertEquals(new BigDecimal("0.00"), receipt.payment().getTotalAmount());
     }
 
     @Test
     void checkOutShouldChargeExactPreviewedExitTimeAndTotal() throws ValidationException, SpotOperationException {
-        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.OCCUPIED);
+        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.OCCUPIED, null);
         LocalDateTime mondayEntry = LocalDateTime.of(2026, 12, 21, 10, 0, 0);
         LocalDateTime quotedExitTime = LocalDateTime.of(2026, 12, 21, 11, 59, 40);
 
@@ -202,10 +239,13 @@ class ParkingServiceTest {
                 2L
         );
         ticketRepository.ticketsById.put(10L, activeTicket);
+        segmentRepository.segments.add(
+                new TicketSpotSegment(1L, 10L, 1L, RateType.COMPACT, mondayEntry, null)
+        );
         tariffRepository.settings.put("weekend_flat_enabled", "false");
 
         CheckOutReceipt receipt = parkingService.checkOut(
-                "op1", 2L, "TKT-20261221-0001", PaymentMethod.CASH, quotedExitTime
+                "op1", 2L, "TKT-20261221-0001", PaymentMethod.CASH, null, quotedExitTime
         );
 
         assertEquals(quotedExitTime, receipt.bill().exitTime());
@@ -217,10 +257,186 @@ class ParkingServiceTest {
     }
 
     @Test
+    void relocatedEvTicketShouldPreservePriorEvBaySegmentChargesInBill()
+            throws ValidationException, SpotOperationException {
+        spotRepository.addSpot(1L, 1, "F1-EV01", SpotType.EV_CHARGING, SpotStatus.AVAILABLE, new BigDecimal("7.0"));
+        spotRepository.addSpot(2L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.OCCUPIED, null);
+
+        LocalDateTime entryTime = LocalDateTime.of(2026, 12, 21, 10, 0, 0);
+        LocalDateTime relocationTime = LocalDateTime.of(2026, 12, 21, 13, 0, 0);
+        LocalDateTime exitTime = LocalDateTime.of(2026, 12, 21, 13, 10, 0);
+
+        ParkingTicket relocatedTicket = new ParkingTicket(
+                20L,
+                "TKT-20261221-0020",
+                1L,
+                "KA01EV2020",
+                VehicleType.EV_CAR,
+                2L,
+                "F1-C01",
+                SpotType.COMPACT,
+                1,
+                RateType.COMPACT,
+                new BigDecimal("1.00"),
+                false,
+                entryTime,
+                null,
+                TicketStatus.ACTIVE,
+                2L
+        );
+        ticketRepository.ticketsById.put(20L, relocatedTicket);
+        segmentRepository.segments.add(
+                new TicketSpotSegment(1L, 20L, 1L, RateType.EV_BAY, entryTime, relocationTime)
+        );
+        segmentRepository.segments.add(
+                new TicketSpotSegment(2L, 20L, 2L, RateType.COMPACT, relocationTime, null)
+        );
+        tariffRepository.settings.put("weekend_flat_enabled", "false");
+
+        CheckOutReceipt receipt = parkingService.checkOut(
+                "op1", 2L, "TKT-20261221-0020", PaymentMethod.CARD, null, exitTime
+        );
+
+        assertEquals(new BigDecimal("95.00"), receipt.bill().parkingFee());
+        assertEquals(new BigDecimal("95.00"), receipt.payment().getTotalAmount());
+    }
+
+    @Test
+    void relocatedStayShouldChargeOneBaseFee() throws ValidationException, SpotOperationException {
+        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
+        spotRepository.addSpot(2L, 1, "F1-EV01", SpotType.EV_CHARGING, SpotStatus.OCCUPIED, new BigDecimal("7.0"));
+
+        LocalDateTime entryTime = LocalDateTime.of(2026, 12, 21, 10, 0, 0);
+        LocalDateTime promotionTime = LocalDateTime.of(2026, 12, 21, 10, 20, 0);
+        LocalDateTime exitTime = LocalDateTime.of(2026, 12, 21, 11, 0, 0);
+
+        ParkingTicket promotedTicket = new ParkingTicket(
+                21L,
+                "TKT-20261221-0021",
+                1L,
+                "KA01EV2021",
+                VehicleType.EV_CAR,
+                2L,
+                "F1-EV01",
+                SpotType.EV_CHARGING,
+                1,
+                RateType.EV_BAY,
+                new BigDecimal("1.00"),
+                false,
+                entryTime,
+                null,
+                TicketStatus.ACTIVE,
+                2L
+        );
+        ticketRepository.ticketsById.put(21L, promotedTicket);
+        segmentRepository.segments.add(
+                new TicketSpotSegment(1L, 21L, 1L, RateType.COMPACT, entryTime, promotionTime)
+        );
+        segmentRepository.segments.add(
+                new TicketSpotSegment(2L, 21L, 2L, RateType.EV_BAY, promotionTime, null)
+        );
+        tariffRepository.settings.put("weekend_flat_enabled", "false");
+
+        CheckOutReceipt receipt = parkingService.checkOut(
+                "op1", 2L, "TKT-20261221-0021", PaymentMethod.CASH, null, exitTime
+        );
+
+        assertEquals(1L, receipt.bill().billableHours());
+        assertEquals(new BigDecimal("40.00"), receipt.bill().parkingFee());
+        assertEquals(new BigDecimal("40.00"), receipt.payment().getTotalAmount());
+    }
+
+    @Test
+    void stagingThenEvBayOverTwoHoursShouldBillExtraHoursAtEvRate()
+            throws ValidationException, SpotOperationException {
+        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
+        spotRepository.addSpot(2L, 1, "F1-EV01", SpotType.EV_CHARGING, SpotStatus.OCCUPIED, new BigDecimal("7.0"));
+
+        LocalDateTime entryTime = LocalDateTime.of(2026, 12, 21, 10, 0, 0);
+        LocalDateTime promotionTime = LocalDateTime.of(2026, 12, 21, 10, 20, 0);
+        LocalDateTime exitTime = LocalDateTime.of(2026, 12, 21, 13, 0, 0);
+
+        ParkingTicket promotedTicket = new ParkingTicket(
+                22L,
+                "TKT-20261221-0022",
+                1L,
+                "KA01EV2022",
+                VehicleType.EV_CAR,
+                2L,
+                "F1-EV01",
+                SpotType.EV_CHARGING,
+                1,
+                RateType.EV_BAY,
+                new BigDecimal("1.00"),
+                false,
+                entryTime,
+                null,
+                TicketStatus.ACTIVE,
+                2L
+        );
+        ticketRepository.ticketsById.put(22L, promotedTicket);
+        segmentRepository.segments.add(
+                new TicketSpotSegment(1L, 22L, 1L, RateType.COMPACT, entryTime, promotionTime)
+        );
+        segmentRepository.segments.add(
+                new TicketSpotSegment(2L, 22L, 2L, RateType.EV_BAY, promotionTime, null)
+        );
+        tariffRepository.settings.put("weekend_flat_enabled", "false");
+
+        CheckOutReceipt receipt = parkingService.checkOut(
+                "op1", 2L, "TKT-20261221-0022", PaymentMethod.CARD, null, exitTime
+        );
+
+        assertEquals(3L, receipt.bill().billableHours());
+        assertEquals(new BigDecimal("65.00"), receipt.bill().parkingFee());
+        assertEquals(new BigDecimal("65.00"), receipt.payment().getTotalAmount());
+    }
+
+    @Test
+    void checkOutShouldRejectManualFinalKwhExceedingChargerCapacity() {
+        spotRepository.addSpot(1L, 1, "F1-EV01", SpotType.EV_CHARGING, SpotStatus.OCCUPIED, new BigDecimal("7.0"));
+        LocalDateTime entryTime = LocalDateTime.of(2026, 12, 21, 10, 0, 0);
+        LocalDateTime quotedExitTime = LocalDateTime.of(2026, 12, 21, 12, 0, 0);
+
+        ParkingTicket activeTicket = new ParkingTicket(
+                30L,
+                "TKT-20261221-0030",
+                1L,
+                "KA01EV3030",
+                VehicleType.EV_CAR,
+                1L,
+                "F1-EV01",
+                SpotType.EV_CHARGING,
+                1,
+                RateType.EV_BAY,
+                new BigDecimal("1.00"),
+                false,
+                entryTime,
+                null,
+                TicketStatus.ACTIVE,
+                2L
+        );
+        ticketRepository.ticketsById.put(30L, activeTicket);
+        chargingSessionRepository.sessions.add(new ChargingSession(
+                1L, 30L, 1L, "F1-EV01", new BigDecimal("7.0"), new BigDecimal("12.00"),
+                entryTime, null, BigDecimal.ZERO, BigDecimal.ZERO, 0, BigDecimal.ZERO, ChargingStatus.CHARGING
+        ));
+
+        ValidationException exception = assertThrows(
+                ValidationException.class,
+                () -> parkingService.checkOut(
+                        "op1", 2L, "TKT-20261221-0030", PaymentMethod.UPI,
+                        new BigDecimal("2500.00"), quotedExitTime
+                )
+        );
+        assertTrue(exception.getMessage().contains("exceeds maximum deliverable"));
+    }
+
+    @Test
     void checkOutShouldRejectUnknownTicket() {
         SpotOperationException exception = assertThrows(
                 SpotOperationException.class,
-                () -> parkingService.checkOut("op1", 2L, "UNKNOWN-TKT", PaymentMethod.CARD)
+                () -> parkingService.checkOut("op1", 2L, "UNKNOWN-TKT", PaymentMethod.CARD, null)
         );
         assertTrue(exception.getMessage().contains("No active ticket found"));
     }
@@ -284,10 +500,17 @@ class ParkingServiceTest {
         private Long statusOverrideOnLockId;
         private SpotStatus statusOverrideOnLock;
 
-        private void addSpot(long id, int floorNumber, String spotCode, SpotType spotType, SpotStatus status) {
+        private void addSpot(
+                long id,
+                int floorNumber,
+                String spotCode,
+                SpotType spotType,
+                SpotStatus status,
+                BigDecimal chargerKw
+        ) {
             spotsById.put(
                     id,
-                    ParkingSpotFactory.create(id, 1L, floorNumber, spotCode, spotType, status, null)
+                    ParkingSpotFactory.create(id, 1L, floorNumber, spotCode, spotType, status, chargerKw)
             );
         }
 
@@ -362,9 +585,14 @@ class ParkingServiceTest {
 
     private static final class InMemoryParkingTicketRepository implements ParkingTicketRepository {
 
+        private final InMemoryParkingSpotRepository spotRepository;
         private final Map<Long, ParkingTicket> ticketsById = new LinkedHashMap<>();
         private long sequence = 1L;
         private boolean failOnSave;
+
+        private InMemoryParkingTicketRepository(InMemoryParkingSpotRepository spotRepository) {
+            this.spotRepository = spotRepository;
+        }
 
         @Override
         public Optional<ParkingTicket> findActiveByPlate(String licensePlate) {
@@ -460,6 +688,32 @@ class ParkingServiceTest {
                 ));
             }
         }
+
+        @Override
+        public void updateSpotAndRate(Connection connection, long ticketId, long newSpotId, RateType newRateType) {
+            ParkingTicket existingTicket = ticketsById.get(ticketId);
+            ParkingSpot newSpot = spotRepository.spotsById.get(newSpotId);
+            if (existingTicket != null && newSpot != null) {
+                ticketsById.put(ticketId, new ParkingTicket(
+                        existingTicket.getId(),
+                        existingTicket.getTicketCode(),
+                        existingTicket.getVehicleId(),
+                        existingTicket.getLicensePlate(),
+                        existingTicket.getVehicleType(),
+                        newSpot.getId(),
+                        newSpot.getSpotCode(),
+                        newSpot.getSpotType(),
+                        newSpot.getFloorNumber(),
+                        newRateType,
+                        existingTicket.getSurgeMultiplier(),
+                        existingTicket.isPassApplied(),
+                        existingTicket.getEntryTime(),
+                        existingTicket.getExitTime(),
+                        existingTicket.getStatus(),
+                        existingTicket.getCreatedByUserId()
+                ));
+            }
+        }
     }
 
     private static final class InMemoryTariffRepository implements TariffRepository {
@@ -538,6 +792,262 @@ class ParkingServiceTest {
             );
             payments.add(savedPayment);
             return savedPayment;
+        }
+    }
+
+    private static final class InMemoryChargingSessionRepository implements ChargingSessionRepository {
+
+        private final List<ChargingSession> sessions = new ArrayList<>();
+        private long sequence = 1L;
+
+        @Override
+        public List<ChargingSession> findByTicketId(long ticketId) {
+            return sessions.stream()
+                    .filter(session -> session.getTicketId() == ticketId)
+                    .toList();
+        }
+
+        @Override
+        public List<ChargingSession> findByTicketIdForUpdate(Connection connection, long ticketId) {
+            return new ArrayList<>(findByTicketId(ticketId));
+        }
+
+        @Override
+        public Optional<ChargingSession> findActiveByTicketIdForUpdate(Connection connection, long ticketId) {
+            return sessions.stream()
+                    .filter(session -> session.getTicketId() == ticketId
+                            && session.getStatus() == ChargingStatus.CHARGING)
+                    .findFirst();
+        }
+
+        @Override
+        public ChargingSession save(Connection connection, ChargingSession sessionDraft) {
+            ChargingSession savedSession = new ChargingSession(
+                    sequence++,
+                    sessionDraft.getTicketId(),
+                    sessionDraft.getSpotId(),
+                    sessionDraft.getSpotCode(),
+                    sessionDraft.getChargerKw(),
+                    sessionDraft.getRatePerKwh(),
+                    sessionDraft.getStartTime(),
+                    sessionDraft.getEndTime(),
+                    sessionDraft.getKwhConsumed(),
+                    sessionDraft.getEnergyFee(),
+                    sessionDraft.getIdleMinutesBilled(),
+                    sessionDraft.getIdleFee(),
+                    sessionDraft.getStatus()
+            );
+            sessions.add(savedSession);
+            return savedSession;
+        }
+
+        @Override
+        public void stopSession(
+                Connection connection,
+                long sessionId,
+                LocalDateTime endTime,
+                BigDecimal kwhConsumed,
+                BigDecimal energyFee
+        ) {
+            for (int index = 0; index < sessions.size(); index++) {
+                ChargingSession session = sessions.get(index);
+                if (session.getId() == sessionId) {
+                    sessions.set(index, new ChargingSession(
+                            session.getId(),
+                            session.getTicketId(),
+                            session.getSpotId(),
+                            session.getSpotCode(),
+                            session.getChargerKw(),
+                            session.getRatePerKwh(),
+                            session.getStartTime(),
+                            endTime,
+                            kwhConsumed,
+                            energyFee,
+                            session.getIdleMinutesBilled(),
+                            session.getIdleFee(),
+                            ChargingStatus.STOPPED
+                    ));
+                    return;
+                }
+            }
+        }
+
+        @Override
+        public void updateIdleCharges(
+                Connection connection,
+                long sessionId,
+                int idleMinutesBilled,
+                BigDecimal idleFee
+        ) {
+            for (int index = 0; index < sessions.size(); index++) {
+                ChargingSession session = sessions.get(index);
+                if (session.getId() == sessionId) {
+                    sessions.set(index, new ChargingSession(
+                            session.getId(),
+                            session.getTicketId(),
+                            session.getSpotId(),
+                            session.getSpotCode(),
+                            session.getChargerKw(),
+                            session.getRatePerKwh(),
+                            session.getStartTime(),
+                            session.getEndTime(),
+                            session.getKwhConsumed(),
+                            session.getEnergyFee(),
+                            idleMinutesBilled,
+                            idleFee,
+                            session.getStatus()
+                    ));
+                    return;
+                }
+            }
+        }
+    }
+
+    private static final class InMemoryEvWaitlistRepository implements EvWaitlistRepository {
+
+        private final List<EvWaitlistEntry> entries = new ArrayList<>();
+        private long sequence = 1L;
+
+        @Override
+        public List<EvWaitlistEntry> findAllWaitingOrdered() {
+            return entries.stream()
+                    .filter(entry -> entry.getStatus() == WaitlistStatus.WAITING)
+                    .toList();
+        }
+
+        @Override
+        public Optional<EvWaitlistEntry> findHeadWaitingForUpdate(Connection connection) {
+            return entries.stream()
+                    .filter(entry -> entry.getStatus() == WaitlistStatus.WAITING)
+                    .findFirst();
+        }
+
+        @Override
+        public Optional<EvWaitlistEntry> findWaitingByTicketIdForUpdate(Connection connection, long ticketId) {
+            return entries.stream()
+                    .filter(entry -> entry.getTicketId() == ticketId && entry.getStatus() == WaitlistStatus.WAITING)
+                    .findFirst();
+        }
+
+        @Override
+        public int countWaiting(Connection connection) {
+            return findAllWaitingOrdered().size();
+        }
+
+        @Override
+        public EvWaitlistEntry save(
+                Connection connection,
+                long ticketId,
+                String ticketCode,
+                String licensePlate,
+                long currentSpotId,
+                String currentSpotCode,
+                LocalDateTime queuedAt
+        ) {
+            EvWaitlistEntry entry = new EvWaitlistEntry(
+                    sequence++,
+                    ticketId,
+                    ticketCode,
+                    licensePlate,
+                    currentSpotId,
+                    currentSpotCode,
+                    queuedAt,
+                    null,
+                    WaitlistStatus.WAITING
+            );
+            entries.add(entry);
+            return entry;
+        }
+
+        @Override
+        public void markPromoted(Connection connection, long waitlistId, LocalDateTime promotedAt) {
+            for (int index = 0; index < entries.size(); index++) {
+                EvWaitlistEntry entry = entries.get(index);
+                if (entry.getId() == waitlistId) {
+                    entries.set(index, new EvWaitlistEntry(
+                            entry.getId(),
+                            entry.getTicketId(),
+                            entry.getTicketCode(),
+                            entry.getLicensePlate(),
+                            entry.getCurrentSpotId(),
+                            entry.getCurrentSpotCode(),
+                            entry.getQueuedAt(),
+                            promotedAt,
+                            WaitlistStatus.PROMOTED
+                    ));
+                    return;
+                }
+            }
+        }
+
+        @Override
+        public void markCancelledByTicketId(Connection connection, long ticketId) {
+            for (int index = 0; index < entries.size(); index++) {
+                EvWaitlistEntry entry = entries.get(index);
+                if (entry.getTicketId() == ticketId && entry.getStatus() == WaitlistStatus.WAITING) {
+                    entries.set(index, new EvWaitlistEntry(
+                            entry.getId(),
+                            entry.getTicketId(),
+                            entry.getTicketCode(),
+                            entry.getLicensePlate(),
+                            entry.getCurrentSpotId(),
+                            entry.getCurrentSpotCode(),
+                            entry.getQueuedAt(),
+                            entry.getPromotedAt(),
+                            WaitlistStatus.CANCELLED
+                    ));
+                }
+            }
+        }
+    }
+
+    private static final class InMemoryTicketSegmentRepository implements TicketSegmentRepository {
+
+        private final List<TicketSpotSegment> segments = new ArrayList<>();
+        private long sequence = 1L;
+
+        @Override
+        public List<TicketSpotSegment> findByTicketId(long ticketId) {
+            return segments.stream()
+                    .filter(segment -> segment.ticketId() == ticketId)
+                    .toList();
+        }
+
+        @Override
+        public List<TicketSpotSegment> findByTicketIdForUpdate(Connection connection, long ticketId) {
+            return new ArrayList<>(findByTicketId(ticketId));
+        }
+
+        @Override
+        public TicketSpotSegment openSegment(
+                Connection connection,
+                long ticketId,
+                long spotId,
+                RateType rateType,
+                LocalDateTime startTime
+        ) {
+            TicketSpotSegment segment = new TicketSpotSegment(
+                    sequence++, ticketId, spotId, rateType, startTime, null
+            );
+            segments.add(segment);
+            return segment;
+        }
+
+        @Override
+        public void closeOpenSegments(Connection connection, long ticketId, LocalDateTime endTime) {
+            for (int index = 0; index < segments.size(); index++) {
+                TicketSpotSegment segment = segments.get(index);
+                if (segment.ticketId() == ticketId && segment.endTime() == null) {
+                    segments.set(index, new TicketSpotSegment(
+                            segment.id(),
+                            segment.ticketId(),
+                            segment.spotId(),
+                            segment.rateType(),
+                            segment.startTime(),
+                            endTime
+                    ));
+                }
+            }
         }
     }
 

@@ -1,7 +1,10 @@
 package com.smartparking.ui;
 
+import com.smartparking.model.ConsoleAlert;
+import com.smartparking.model.DashboardSnapshot;
 import com.smartparking.model.Floor;
 import com.smartparking.model.ParkingSpot;
+import com.smartparking.model.enums.SpotStatus;
 import com.smartparking.model.enums.SpotType;
 
 import java.util.List;
@@ -12,10 +15,11 @@ public final class DashboardRenderer {
     private DashboardRenderer() {
     }
 
-    public static void printOccupancyMap(Map<Floor, List<ParkingSpot>> floorOccupancyMap) {
+    public static void printDashboard(DashboardSnapshot dashboardSnapshot) {
+        Map<Floor, List<ParkingSpot>> floorMap = dashboardSnapshot.floorMap();
         System.out.println();
         System.out.println("==================== LIVE FLOOR & SPOT OCCUPANCY ====================");
-        if (floorOccupancyMap.isEmpty()) {
+        if (floorMap.isEmpty()) {
             System.out.println("No floors configured yet.");
             System.out.println("=====================================================================");
             return;
@@ -26,7 +30,7 @@ public final class DashboardRenderer {
         int occupiedSpots = 0;
         int maintenanceSpots = 0;
 
-        for (Map.Entry<Floor, List<ParkingSpot>> floorEntry : floorOccupancyMap.entrySet()) {
+        for (Map.Entry<Floor, List<ParkingSpot>> floorEntry : floorMap.entrySet()) {
             Floor floor = floorEntry.getKey();
             List<ParkingSpot> floorSpots = floorEntry.getValue();
 
@@ -46,7 +50,7 @@ public final class DashboardRenderer {
                     case MAINTENANCE -> maintenanceSpots++;
                 }
 
-                rowBuilder.append(formatSpotBadge(parkingSpot)).append(" ");
+                rowBuilder.append(formatSpotBadge(parkingSpot, dashboardSnapshot)).append(" ");
                 columnCount++;
                 if (columnCount % 4 == 0) {
                     System.out.println(rowBuilder);
@@ -63,18 +67,44 @@ public final class DashboardRenderer {
                 "Summary -> Total: %d | FREE: %d | OCCUPIED: %d | MAINTENANCE: %d%n",
                 totalSpots, availableSpots, occupiedSpots, maintenanceSpots
         );
+        printAlertBanner(dashboardSnapshot.alerts());
         System.out.println("=====================================================================");
     }
 
-    private static String formatSpotBadge(ParkingSpot parkingSpot) {
-        String statusTag = switch (parkingSpot.getStatus()) {
-            case AVAILABLE -> "FREE";
-            case OCCUPIED -> "OCC";
-            case MAINTENANCE -> "MAINT";
-        };
-        if (parkingSpot.getSpotType() == SpotType.EV_CHARGING && parkingSpot.getChargerKw() != null) {
-            return String.format("[%s:%s:%.0fkW]", parkingSpot.getSpotCode(), statusTag, parkingSpot.getChargerKw());
+    public static void printAlertBanner(List<ConsoleAlert> activeAlerts) {
+        if (activeAlerts == null || activeAlerts.isEmpty()) {
+            return;
         }
-        return String.format("[%s:%s]", parkingSpot.getSpotCode(), statusTag);
+        String joinedAlerts = activeAlerts.stream()
+                .map(alert -> alert.codeTag() + " " + alert.message())
+                .reduce((firstAlert, secondAlert) -> firstAlert + "  |  " + secondAlert)
+                .orElse("");
+        System.out.println("---------------------------------------------------------------------");
+        System.out.println("ALERTS: " + joinedAlerts);
+    }
+
+    private static String formatSpotBadge(ParkingSpot parkingSpot, DashboardSnapshot dashboardSnapshot) {
+        String spotCode = parkingSpot.getSpotCode();
+        String statusTag;
+        if (parkingSpot.getStatus() == SpotStatus.OCCUPIED) {
+            if (dashboardSnapshot.idleAlertSpotCodes().contains(spotCode)) {
+                statusTag = "IDLE-ALERT";
+            } else if (dashboardSnapshot.chargingSpotCodes().contains(spotCode)) {
+                statusTag = "CHG";
+            } else if (dashboardSnapshot.stagingSpotCodes().contains(spotCode)) {
+                statusTag = "STAGING";
+            } else {
+                statusTag = "OCC";
+            }
+        } else if (parkingSpot.getStatus() == SpotStatus.MAINTENANCE) {
+            statusTag = "MAINT";
+        } else {
+            statusTag = "FREE";
+        }
+
+        if (parkingSpot.getSpotType() == SpotType.EV_CHARGING && parkingSpot.getChargerKw() != null) {
+            return String.format("[%s:%s:%.0fkW]", spotCode, statusTag, parkingSpot.getChargerKw());
+        }
+        return String.format("[%s:%s]", spotCode, statusTag);
     }
 }

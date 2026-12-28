@@ -10,8 +10,11 @@ public record BillBreakdown(
         long billableHours,
         boolean weekendFlatApplied,
         BigDecimal parkingFee,
+        BigDecimal evKwhUsed,
         BigDecimal chargingFee,
+        long idleMinutesBilled,
         BigDecimal idleFee,
+        boolean hasOpenChargingSession,
         BigDecimal totalAmount
 ) {
 }
