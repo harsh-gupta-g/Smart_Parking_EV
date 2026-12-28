@@ -29,6 +29,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -268,8 +269,26 @@ class ChargingServiceTest {
         }
 
         @Override
+        public List<TariffConfig> findAllOrdered() {
+            return List.of();
+        }
+
+        @Override
+        public void updateTariff(Connection connection, TariffConfig updatedTariff) {
+        }
+
+        @Override
         public Optional<String> getSetting(String settingKey) {
             return Optional.empty();
+        }
+
+        @Override
+        public Map<String, String> findAllSettings() {
+            return Map.of();
+        }
+
+        @Override
+        public void upsertSetting(Connection connection, String settingKey, String settingValue) {
         }
     }
 

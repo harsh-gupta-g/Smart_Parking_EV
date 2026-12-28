@@ -1,7 +1,7 @@
 package com.smartparking.repository;
 
+import com.smartparking.model.TariffConfig;
 import com.smartparking.model.TicketSpotSegment;
-import com.smartparking.model.enums.RateType;
 
 import java.sql.Connection;
 import java.time.LocalDateTime;
@@ -17,7 +17,7 @@ public interface TicketSegmentRepository {
             Connection connection,
             long ticketId,
             long spotId,
-            RateType rateType,
+            TariffConfig tariffSnapshot,
             LocalDateTime startTime
     );
 

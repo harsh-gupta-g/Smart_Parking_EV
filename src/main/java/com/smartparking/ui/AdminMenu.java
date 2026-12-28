@@ -19,15 +19,18 @@ public class AdminMenu {
     private final ConsoleInput consoleInput;
     private final FacilityService facilityService;
     private final ParkingMenuActions parkingMenuActions;
+    private final AdminConfigMenuActions adminConfigMenuActions;
 
     public AdminMenu(
             ConsoleInput consoleInput,
             FacilityService facilityService,
-            ParkingMenuActions parkingMenuActions
+            ParkingMenuActions parkingMenuActions,
+            AdminConfigMenuActions adminConfigMenuActions
     ) {
         this.consoleInput = consoleInput;
         this.facilityService = facilityService;
         this.parkingMenuActions = parkingMenuActions;
+        this.adminConfigMenuActions = adminConfigMenuActions;
     }
 
     public void show(User currentUser) {
@@ -45,10 +48,13 @@ public class AdminMenu {
             System.out.println("7.  Add Parking Floor");
             System.out.println("8.  Add Parking Spot");
             System.out.println("9.  Toggle Spot Maintenance");
-            System.out.println("10. View Recent Audit Logs");
+            System.out.println("10. Manage Monthly Passes");
+            System.out.println("11. Configure Tariffs & Surge Pricing");
+            System.out.println("12. Operational & Revenue Reports");
+            System.out.println("13. View Recent Audit Logs");
             System.out.println("0.  Logout");
 
-            int selectedOption = consoleInput.readIntInRange("Select option: ", 0, 10);
+            int selectedOption = consoleInput.readIntInRange("Select option: ", 0, 13);
             switch (selectedOption) {
                 case 1 -> parkingMenuActions.handleViewMap(currentUser);
                 case 2 -> parkingMenuActions.handleCheckIn(currentUser);
@@ -59,7 +65,10 @@ public class AdminMenu {
                 case 7 -> handleAddFloor(currentUser);
                 case 8 -> handleAddSpot(currentUser);
                 case 9 -> handleToggleMaintenance(currentUser);
-                case 10 -> handleViewAuditLogs();
+                case 10 -> adminConfigMenuActions.handleMonthlyPassMenu(currentUser);
+                case 11 -> adminConfigMenuActions.handleTariffAndSettingsMenu(currentUser);
+                case 12 -> adminConfigMenuActions.handleReportsMenu();
+                case 13 -> handleViewAuditLogs();
                 case 0 -> {
                     System.out.println("Logged out.");
                     isRunning = false;

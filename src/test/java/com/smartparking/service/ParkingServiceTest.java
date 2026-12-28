@@ -433,6 +433,43 @@ class ParkingServiceTest {
     }
 
     @Test
+    void tariffUpdateAfterCheckInShouldKeepEntryRatesForParkedVehicles()
+            throws ValidationException, SpotOperationException, EvBaysBusyException {
+        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
+        spotRepository.addSpot(2L, 1, "F1-C02", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
+        tariffRepository.settings.put("weekend_flat_enabled", "false");
+
+        CheckInResult parkedBeforeUpdate = parkingService.checkIn(
+                "op1", 2L, "KA01LK0001", VehicleType.CAR, false, false
+        );
+
+        tariffRepository.tariffsByRate.put(RateType.COMPACT, new TariffConfig(
+                1L, RateType.COMPACT,
+                new BigDecimal("60.00"), new BigDecimal("30.00"),
+                new BigDecimal("180.00"), BigDecimal.ZERO, 15, BigDecimal.ZERO
+        ));
+
+        CheckInResult parkedAfterUpdate = parkingService.checkIn(
+                "op1", 2L, "KA01NW0002", VehicleType.CAR, false, false
+        );
+
+        LocalDateTime exitAfterThreeHoursForFirst = parkedBeforeUpdate.ticket().getEntryTime().plusHours(3);
+        LocalDateTime exitAfterThreeHoursForSecond = parkedAfterUpdate.ticket().getEntryTime().plusHours(3);
+
+        CheckOutReceipt firstReceipt = parkingService.checkOut(
+                "op1", 2L, parkedBeforeUpdate.ticket().getTicketCode(),
+                PaymentMethod.CASH, null, exitAfterThreeHoursForFirst
+        );
+        CheckOutReceipt secondReceipt = parkingService.checkOut(
+                "op1", 2L, parkedAfterUpdate.ticket().getTicketCode(),
+                PaymentMethod.CASH, null, exitAfterThreeHoursForSecond
+        );
+
+        assertEquals(new BigDecimal("60.00"), firstReceipt.bill().parkingFee());
+        assertEquals(new BigDecimal("90.00"), secondReceipt.bill().parkingFee());
+    }
+
+    @Test
     void checkOutShouldRejectUnknownTicket() {
         SpotOperationException exception = assertThrows(
                 SpotOperationException.class,
@@ -753,8 +790,28 @@ class ParkingServiceTest {
         }
 
         @Override
+        public List<TariffConfig> findAllOrdered() {
+            return new ArrayList<>(tariffsByRate.values());
+        }
+
+        @Override
+        public void updateTariff(Connection connection, TariffConfig updatedTariff) {
+            tariffsByRate.put(updatedTariff.getRateType(), updatedTariff);
+        }
+
+        @Override
         public Optional<String> getSetting(String settingKey) {
             return Optional.ofNullable(settings.get(settingKey));
+        }
+
+        @Override
+        public Map<String, String> findAllSettings() {
+            return new LinkedHashMap<>(settings);
+        }
+
+        @Override
+        public void upsertSetting(Connection connection, String settingKey, String settingValue) {
+            settings.put(settingKey, settingValue);
         }
     }
 
@@ -769,6 +826,52 @@ class ParkingServiceTest {
                 return Optional.of(pass);
             }
             return Optional.empty();
+        }
+
+        @Override
+        public List<MonthlyPass> findAllOrdered() {
+            return new ArrayList<>(passesByPlate.values());
+        }
+
+        @Override
+        public List<MonthlyPass> findActiveByPlateForUpdate(Connection connection, String licensePlate) {
+            MonthlyPass pass = passesByPlate.get(licensePlate);
+            if (pass != null && pass.isActive()) {
+                return List.of(pass);
+            }
+            return List.of();
+        }
+
+        @Override
+        public MonthlyPass upsertPass(
+                Connection connection,
+                String licensePlate,
+                String holderName,
+                LocalDate validFrom,
+                LocalDate validUntil
+        ) {
+            MonthlyPass pass = new MonthlyPass(
+                    passesByPlate.size() + 1L, licensePlate, holderName, validFrom, validUntil, true
+            );
+            passesByPlate.put(licensePlate, pass);
+            return pass;
+        }
+
+        @Override
+        public boolean deactivateByPlate(Connection connection, String licensePlate) {
+            MonthlyPass existingPass = passesByPlate.get(licensePlate);
+            if (existingPass == null || !existingPass.isActive()) {
+                return false;
+            }
+            passesByPlate.put(licensePlate, new MonthlyPass(
+                    existingPass.getId(),
+                    existingPass.getLicensePlate(),
+                    existingPass.getHolderName(),
+                    existingPass.getValidFrom(),
+                    existingPass.getValidUntil(),
+                    false
+            ));
+            return true;
         }
     }
 
@@ -1023,11 +1126,19 @@ class ParkingServiceTest {
                 Connection connection,
                 long ticketId,
                 long spotId,
-                RateType rateType,
+                TariffConfig tariffSnapshot,
                 LocalDateTime startTime
         ) {
             TicketSpotSegment segment = new TicketSpotSegment(
-                    sequence++, ticketId, spotId, rateType, startTime, null
+                    sequence++,
+                    ticketId,
+                    spotId,
+                    tariffSnapshot.getRateType(),
+                    tariffSnapshot.getBaseFirst2Hrs(),
+                    tariffSnapshot.getExtraPerHour(),
+                    tariffSnapshot.getWeekendFlatRate(),
+                    startTime,
+                    null
             );
             segments.add(segment);
             return segment;
@@ -1043,6 +1154,9 @@ class ParkingServiceTest {
                             segment.ticketId(),
                             segment.spotId(),
                             segment.rateType(),
+                            segment.baseFirst2Hrs(),
+                            segment.extraPerHour(),
+                            segment.weekendFlatRate(),
                             segment.startTime(),
                             endTime
                     ));

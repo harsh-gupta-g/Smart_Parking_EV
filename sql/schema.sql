@@ -69,8 +69,9 @@ CREATE TABLE IF NOT EXISTS monthly_passes (
     valid_until   DATE         NOT NULL,
     is_active     BOOLEAN      NOT NULL DEFAULT TRUE,
     created_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uk_passes_plate UNIQUE (license_plate),
-    CONSTRAINT chk_passes_dates CHECK (valid_until >= valid_from)
+    CONSTRAINT uk_passes_plate_period UNIQUE (license_plate, valid_from, valid_until),
+    CONSTRAINT chk_passes_dates CHECK (valid_until >= valid_from),
+    INDEX idx_passes_plate_active_dates (license_plate, is_active, valid_from, valid_until)
 );
 
 CREATE TABLE IF NOT EXISTS vehicles (
@@ -108,12 +109,15 @@ CREATE TABLE IF NOT EXISTS parking_tickets (
 );
 
 CREATE TABLE IF NOT EXISTS ticket_spot_segments (
-    id         BIGINT AUTO_INCREMENT PRIMARY KEY,
-    ticket_id  BIGINT   NOT NULL,
-    spot_id    BIGINT   NOT NULL,
-    rate_type  ENUM('BIKE', 'COMPACT', 'LARGE', 'EV_BAY') NOT NULL,
-    start_time DATETIME NOT NULL,
-    end_time   DATETIME NULL,
+    id                BIGINT AUTO_INCREMENT PRIMARY KEY,
+    ticket_id         BIGINT        NOT NULL,
+    spot_id           BIGINT        NOT NULL,
+    rate_type         ENUM('BIKE', 'COMPACT', 'LARGE', 'EV_BAY') NOT NULL,
+    base_first_2hrs   DECIMAL(10,2) NOT NULL,
+    extra_per_hour    DECIMAL(10,2) NOT NULL,
+    weekend_flat_rate DECIMAL(10,2) NOT NULL,
+    start_time        DATETIME      NOT NULL,
+    end_time          DATETIME      NULL,
     CONSTRAINT fk_segment_ticket FOREIGN KEY (ticket_id) REFERENCES parking_tickets(id)
         ON UPDATE CASCADE ON DELETE RESTRICT,
     CONSTRAINT fk_segment_spot FOREIGN KEY (spot_id) REFERENCES parking_spots(id)
@@ -138,7 +142,8 @@ CREATE TABLE IF NOT EXISTS ev_charging_sessions (
         ON UPDATE CASCADE ON DELETE RESTRICT,
     CONSTRAINT fk_charging_spot FOREIGN KEY (spot_id) REFERENCES parking_spots(id)
         ON UPDATE CASCADE ON DELETE RESTRICT,
-    INDEX idx_charging_ticket_status (ticket_id, status)
+    INDEX idx_charging_ticket_status (ticket_id, status),
+    INDEX idx_charging_start_time (start_time)
 );
 
 CREATE TABLE IF NOT EXISTS ev_waitlist (
@@ -150,7 +155,8 @@ CREATE TABLE IF NOT EXISTS ev_waitlist (
     CONSTRAINT uk_waitlist_ticket UNIQUE (ticket_id),
     CONSTRAINT fk_waitlist_ticket FOREIGN KEY (ticket_id) REFERENCES parking_tickets(id)
         ON UPDATE CASCADE ON DELETE RESTRICT,
-    INDEX idx_waitlist_status_queued (status, queued_at)
+    INDEX idx_waitlist_status_queued (status, queued_at),
+    INDEX idx_waitlist_status_promoted (status, promoted_at)
 );
 
 CREATE TABLE IF NOT EXISTS payments (

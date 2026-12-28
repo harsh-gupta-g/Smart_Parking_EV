@@ -1,6 +1,7 @@
 package com.smartparking.service;
 
 import com.smartparking.config.TransactionRunner;
+import com.smartparking.exception.DatabaseException;
 import com.smartparking.exception.SpotOperationException;
 import com.smartparking.exception.ValidationException;
 import com.smartparking.model.ChargingSession;
@@ -11,7 +12,6 @@ import com.smartparking.model.RelocationResult;
 import com.smartparking.model.TariffConfig;
 import com.smartparking.model.Vehicle;
 import com.smartparking.model.VehicleFactory;
-import com.smartparking.model.enums.ChargingStatus;
 import com.smartparking.model.enums.RateType;
 import com.smartparking.model.enums.SpotStatus;
 import com.smartparking.model.enums.SpotType;
@@ -20,6 +20,7 @@ import com.smartparking.repository.ChargingSessionRepository;
 import com.smartparking.repository.EvWaitlistRepository;
 import com.smartparking.repository.ParkingSpotRepository;
 import com.smartparking.repository.ParkingTicketRepository;
+import com.smartparking.repository.TariffRepository;
 import com.smartparking.repository.TicketSegmentRepository;
 import com.smartparking.strategy.allocation.SpotAllocationStrategy;
 import com.smartparking.strategy.pricing.EvBillingCalculator;
@@ -38,6 +39,7 @@ public class EvWaitlistService {
     private final ParkingSpotRepository spotRepository;
     private final ChargingSessionRepository chargingSessionRepository;
     private final TicketSegmentRepository ticketSegmentRepository;
+    private final TariffRepository tariffRepository;
     private final AuditLogRepository auditLogRepository;
     private final ChargingService chargingService;
     private final SpotAllocationStrategy allocationStrategy;
@@ -49,6 +51,7 @@ public class EvWaitlistService {
             ParkingSpotRepository spotRepository,
             ChargingSessionRepository chargingSessionRepository,
             TicketSegmentRepository ticketSegmentRepository,
+            TariffRepository tariffRepository,
             AuditLogRepository auditLogRepository,
             ChargingService chargingService,
             SpotAllocationStrategy allocationStrategy,
@@ -59,6 +62,7 @@ public class EvWaitlistService {
         this.spotRepository = Objects.requireNonNull(spotRepository);
         this.chargingSessionRepository = Objects.requireNonNull(chargingSessionRepository);
         this.ticketSegmentRepository = Objects.requireNonNull(ticketSegmentRepository);
+        this.tariffRepository = Objects.requireNonNull(tariffRepository);
         this.auditLogRepository = Objects.requireNonNull(auditLogRepository);
         this.chargingService = Objects.requireNonNull(chargingService);
         this.allocationStrategy = Objects.requireNonNull(allocationStrategy);
@@ -103,7 +107,7 @@ public class EvWaitlistService {
             spotRepository.updateStatus(connection, lockedEvSpot.getId(), SpotStatus.OCCUPIED);
             ticketSegmentRepository.closeOpenSegments(connection, activeTicket.getId(), relocationTime);
             ticketSegmentRepository.openSegment(
-                    connection, activeTicket.getId(), lockedEvSpot.getId(), RateType.EV_BAY, relocationTime
+                    connection, activeTicket.getId(), lockedEvSpot.getId(), evTariffConfig, relocationTime
             );
             ticketRepository.updateSpotAndRate(
                     connection, activeTicket.getId(), lockedEvSpot.getId(), RateType.EV_BAY
@@ -214,12 +218,16 @@ public class EvWaitlistService {
             RateType relocatedRateType = allocationStrategy.resolveBilledRateType(
                     relocatedVehicle, lockedStandardSpot, false
             );
+            TariffConfig relocatedTariffSnapshot = tariffRepository.findByRateType(relocatedRateType)
+                    .orElseThrow(() -> new DatabaseException(
+                            "Missing tariff config for rate type " + relocatedRateType, null
+                    ));
 
             spotRepository.updateStatus(connection, previousEvSpot.getId(), SpotStatus.AVAILABLE);
             spotRepository.updateStatus(connection, lockedStandardSpot.getId(), SpotStatus.OCCUPIED);
             ticketSegmentRepository.closeOpenSegments(connection, activeTicket.getId(), relocationTime);
             ticketSegmentRepository.openSegment(
-                    connection, activeTicket.getId(), lockedStandardSpot.getId(), relocatedRateType, relocationTime
+                    connection, activeTicket.getId(), lockedStandardSpot.getId(), relocatedTariffSnapshot, relocationTime
             );
             ticketRepository.updateSpotAndRate(
                     connection, activeTicket.getId(), lockedStandardSpot.getId(), relocatedRateType
