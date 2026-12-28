@@ -297,8 +297,99 @@ class ParkingServiceTest {
                 "op1", 2L, "TKT-20261221-0020", PaymentMethod.CARD, null, exitTime
         );
 
-        assertEquals(new BigDecimal("115.00"), receipt.bill().parkingFee());
-        assertEquals(new BigDecimal("115.00"), receipt.payment().getTotalAmount());
+        assertEquals(new BigDecimal("95.00"), receipt.bill().parkingFee());
+        assertEquals(new BigDecimal("95.00"), receipt.payment().getTotalAmount());
+    }
+
+    @Test
+    void relocatedStayShouldChargeOneBaseFee() throws ValidationException, SpotOperationException {
+        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
+        spotRepository.addSpot(2L, 1, "F1-EV01", SpotType.EV_CHARGING, SpotStatus.OCCUPIED, new BigDecimal("7.0"));
+
+        LocalDateTime entryTime = LocalDateTime.of(2026, 12, 21, 10, 0, 0);
+        LocalDateTime promotionTime = LocalDateTime.of(2026, 12, 21, 10, 20, 0);
+        LocalDateTime exitTime = LocalDateTime.of(2026, 12, 21, 11, 0, 0);
+
+        ParkingTicket promotedTicket = new ParkingTicket(
+                21L,
+                "TKT-20261221-0021",
+                1L,
+                "KA01EV2021",
+                VehicleType.EV_CAR,
+                2L,
+                "F1-EV01",
+                SpotType.EV_CHARGING,
+                1,
+                RateType.EV_BAY,
+                new BigDecimal("1.00"),
+                false,
+                entryTime,
+                null,
+                TicketStatus.ACTIVE,
+                2L
+        );
+        ticketRepository.ticketsById.put(21L, promotedTicket);
+        segmentRepository.segments.add(
+                new TicketSpotSegment(1L, 21L, 1L, RateType.COMPACT, entryTime, promotionTime)
+        );
+        segmentRepository.segments.add(
+                new TicketSpotSegment(2L, 21L, 2L, RateType.EV_BAY, promotionTime, null)
+        );
+        tariffRepository.settings.put("weekend_flat_enabled", "false");
+
+        CheckOutReceipt receipt = parkingService.checkOut(
+                "op1", 2L, "TKT-20261221-0021", PaymentMethod.CASH, null, exitTime
+        );
+
+        assertEquals(1L, receipt.bill().billableHours());
+        assertEquals(new BigDecimal("40.00"), receipt.bill().parkingFee());
+        assertEquals(new BigDecimal("40.00"), receipt.payment().getTotalAmount());
+    }
+
+    @Test
+    void stagingThenEvBayOverTwoHoursShouldBillExtraHoursAtEvRate()
+            throws ValidationException, SpotOperationException {
+        spotRepository.addSpot(1L, 1, "F1-C01", SpotType.COMPACT, SpotStatus.AVAILABLE, null);
+        spotRepository.addSpot(2L, 1, "F1-EV01", SpotType.EV_CHARGING, SpotStatus.OCCUPIED, new BigDecimal("7.0"));
+
+        LocalDateTime entryTime = LocalDateTime.of(2026, 12, 21, 10, 0, 0);
+        LocalDateTime promotionTime = LocalDateTime.of(2026, 12, 21, 10, 20, 0);
+        LocalDateTime exitTime = LocalDateTime.of(2026, 12, 21, 13, 0, 0);
+
+        ParkingTicket promotedTicket = new ParkingTicket(
+                22L,
+                "TKT-20261221-0022",
+                1L,
+                "KA01EV2022",
+                VehicleType.EV_CAR,
+                2L,
+                "F1-EV01",
+                SpotType.EV_CHARGING,
+                1,
+                RateType.EV_BAY,
+                new BigDecimal("1.00"),
+                false,
+                entryTime,
+                null,
+                TicketStatus.ACTIVE,
+                2L
+        );
+        ticketRepository.ticketsById.put(22L, promotedTicket);
+        segmentRepository.segments.add(
+                new TicketSpotSegment(1L, 22L, 1L, RateType.COMPACT, entryTime, promotionTime)
+        );
+        segmentRepository.segments.add(
+                new TicketSpotSegment(2L, 22L, 2L, RateType.EV_BAY, promotionTime, null)
+        );
+        tariffRepository.settings.put("weekend_flat_enabled", "false");
+
+        CheckOutReceipt receipt = parkingService.checkOut(
+                "op1", 2L, "TKT-20261221-0022", PaymentMethod.CARD, null, exitTime
+        );
+
+        assertEquals(3L, receipt.bill().billableHours());
+        assertEquals(new BigDecimal("65.00"), receipt.bill().parkingFee());
+        assertEquals(new BigDecimal("65.00"), receipt.payment().getTotalAmount());
     }
 
     @Test
