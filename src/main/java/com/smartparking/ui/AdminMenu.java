@@ -18,10 +18,16 @@ public class AdminMenu {
 
     private final ConsoleInput consoleInput;
     private final FacilityService facilityService;
+    private final ParkingMenuActions parkingMenuActions;
 
-    public AdminMenu(ConsoleInput consoleInput, FacilityService facilityService) {
+    public AdminMenu(
+            ConsoleInput consoleInput,
+            FacilityService facilityService,
+            ParkingMenuActions parkingMenuActions
+    ) {
         this.consoleInput = consoleInput;
         this.facilityService = facilityService;
+        this.parkingMenuActions = parkingMenuActions;
     }
 
     public void show(User currentUser) {
@@ -30,32 +36,30 @@ public class AdminMenu {
             System.out.println();
             System.out.printf("=== ADMIN MENU (%s) ===%n", currentUser.getFullName());
             System.out.println("1. View Live Floor & Spot Map");
-            System.out.println("2. Add Parking Floor");
-            System.out.println("3. Add Parking Spot");
-            System.out.println("4. Toggle Spot Maintenance");
-            System.out.println("5. View Recent Audit Logs");
+            System.out.println("2. Vehicle Entry (Check-In)");
+            System.out.println("3. Vehicle Exit & Billing (Check-Out)");
+            System.out.println("4. View Active Tickets");
+            System.out.println("5. Add Parking Floor");
+            System.out.println("6. Add Parking Spot");
+            System.out.println("7. Toggle Spot Maintenance");
+            System.out.println("8. View Recent Audit Logs");
             System.out.println("0. Logout");
 
-            int selectedOption = consoleInput.readIntInRange("Select option: ", 0, 5);
+            int selectedOption = consoleInput.readIntInRange("Select option: ", 0, 8);
             switch (selectedOption) {
-                case 1 -> handleViewMap();
-                case 2 -> handleAddFloor(currentUser);
-                case 3 -> handleAddSpot(currentUser);
-                case 4 -> handleToggleMaintenance(currentUser);
-                case 5 -> handleViewAuditLogs();
+                case 1 -> parkingMenuActions.handleViewMap();
+                case 2 -> parkingMenuActions.handleCheckIn(currentUser);
+                case 3 -> parkingMenuActions.handleCheckOut(currentUser);
+                case 4 -> parkingMenuActions.handleViewActiveTickets();
+                case 5 -> handleAddFloor(currentUser);
+                case 6 -> handleAddSpot(currentUser);
+                case 7 -> handleToggleMaintenance(currentUser);
+                case 8 -> handleViewAuditLogs();
                 case 0 -> {
                     System.out.println("Logged out.");
                     isRunning = false;
                 }
             }
-        }
-    }
-
-    private void handleViewMap() {
-        try {
-            DashboardRenderer.printOccupancyMap(facilityService.getFloorOccupancyMap());
-        } catch (DatabaseException databaseException) {
-            System.out.println("Database error: " + databaseException.getMessage());
         }
     }
 

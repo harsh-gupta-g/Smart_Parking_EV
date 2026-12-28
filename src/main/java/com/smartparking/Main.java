@@ -4,17 +4,31 @@ import com.smartparking.config.JdbcTransactionRunner;
 import com.smartparking.config.TransactionRunner;
 import com.smartparking.repository.AuditLogRepository;
 import com.smartparking.repository.FloorRepository;
+import com.smartparking.repository.MonthlyPassRepository;
 import com.smartparking.repository.ParkingSpotRepository;
+import com.smartparking.repository.ParkingTicketRepository;
+import com.smartparking.repository.PaymentRepository;
+import com.smartparking.repository.TariffRepository;
 import com.smartparking.repository.UserRepository;
+import com.smartparking.repository.VehicleRepository;
 import com.smartparking.repository.jdbc.JdbcAuditLogRepository;
 import com.smartparking.repository.jdbc.JdbcFloorRepository;
+import com.smartparking.repository.jdbc.JdbcMonthlyPassRepository;
 import com.smartparking.repository.jdbc.JdbcParkingSpotRepository;
+import com.smartparking.repository.jdbc.JdbcParkingTicketRepository;
+import com.smartparking.repository.jdbc.JdbcPaymentRepository;
+import com.smartparking.repository.jdbc.JdbcTariffRepository;
 import com.smartparking.repository.jdbc.JdbcUserRepository;
+import com.smartparking.repository.jdbc.JdbcVehicleRepository;
 import com.smartparking.service.AuthService;
 import com.smartparking.service.FacilityService;
+import com.smartparking.service.ParkingService;
+import com.smartparking.strategy.allocation.NearestSpotAllocationStrategy;
+import com.smartparking.strategy.allocation.SpotAllocationStrategy;
 import com.smartparking.ui.AdminMenu;
 import com.smartparking.ui.ConsoleApp;
 import com.smartparking.ui.OperatorMenu;
+import com.smartparking.ui.ParkingMenuActions;
 import com.smartparking.util.ConsoleInput;
 
 import java.util.Scanner;
@@ -26,6 +40,13 @@ public class Main {
         FloorRepository floorRepository = new JdbcFloorRepository();
         ParkingSpotRepository spotRepository = new JdbcParkingSpotRepository();
         AuditLogRepository auditLogRepository = new JdbcAuditLogRepository();
+        VehicleRepository vehicleRepository = new JdbcVehicleRepository();
+        ParkingTicketRepository ticketRepository = new JdbcParkingTicketRepository();
+        TariffRepository tariffRepository = new JdbcTariffRepository();
+        MonthlyPassRepository monthlyPassRepository = new JdbcMonthlyPassRepository();
+        PaymentRepository paymentRepository = new JdbcPaymentRepository();
+
+        SpotAllocationStrategy allocationStrategy = new NearestSpotAllocationStrategy();
 
         TransactionRunner transactionRunner = new JdbcTransactionRunner();
         AuthService authService = new AuthService(userRepository);
@@ -35,11 +56,25 @@ public class Main {
                 auditLogRepository,
                 transactionRunner
         );
+        ParkingService parkingService = new ParkingService(
+                vehicleRepository,
+                spotRepository,
+                ticketRepository,
+                tariffRepository,
+                monthlyPassRepository,
+                paymentRepository,
+                auditLogRepository,
+                allocationStrategy,
+                transactionRunner
+        );
 
         try (Scanner scanner = new Scanner(System.in)) {
             ConsoleInput consoleInput = new ConsoleInput(scanner);
-            AdminMenu adminMenu = new AdminMenu(consoleInput, facilityService);
-            OperatorMenu operatorMenu = new OperatorMenu(consoleInput, facilityService);
+            ParkingMenuActions parkingMenuActions = new ParkingMenuActions(
+                    consoleInput, facilityService, parkingService
+            );
+            AdminMenu adminMenu = new AdminMenu(consoleInput, facilityService, parkingMenuActions);
+            OperatorMenu operatorMenu = new OperatorMenu(consoleInput, parkingMenuActions);
             ConsoleApp consoleApp = new ConsoleApp(consoleInput, authService, adminMenu, operatorMenu);
             consoleApp.run();
         }
